@@ -12,7 +12,7 @@
 #include <utility>
 #include <sys/stat.h>
 
-#include "IMappedMemory.h"
+#include "memory/IMappedMemory.h"
 
 class linuxMappedMemory : public IMappedMemory {
 public:

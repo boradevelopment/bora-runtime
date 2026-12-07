@@ -97,6 +97,15 @@ WindowPoint windowUtilities::getCursorPositionFromScreenSpace(ConstSysHandle han
 #endif
 }
 
+void windowUtilities::setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position)
+{
+#ifdef WIN32
+    return win32Window::getDPIOfWindow(handle);
+#elif defined(__linux__)
+    return linuxWindow::setCursorPositionFromScreenSpace(handle, position);
+#endif
+}
+
 u8 windowUtilities::getDPIOfWindow(ConstSysHandle handle)
 {
 #ifdef WIN32
@@ -139,6 +148,25 @@ WindowCursor windowUtilities::createCursor(SysHandle handle, SystemCursorShape s
     return win32Window::createCursor(handle, shape);
 #elif defined(__linux__)
     return linuxWindow::createCursor(handle, shape);
+#endif
+}
+
+bool windowUtilities::confineCursor(SysHandle handle, const WindowRect& bounds, ConfinedCursor& cCursor,
+    const WindowCursor& cursor)
+{
+#ifdef WIN32
+    return win32Window::createCursor(handle, shape);
+#elif defined(__linux__)
+    return linuxWindow::confineCursor(handle, bounds, cCursor, cursor);
+#endif
+}
+
+void windowUtilities::unconfineCursor(SysHandle handle, ConfinedCursor& cCursor)
+{
+#ifdef WIN32
+    return win32Window::createCursor(handle, shape);
+#elif defined(__linux__)
+    return linuxWindow::unconfineCursor(handle, cCursor);
 #endif
 }
 
@@ -232,6 +260,15 @@ void windowUtilities::resizeWindow(ConstSysHandle handle, long width, long heigh
     return win32Window::resizeWindow(handle, width, height);
 #elif defined(__linux__)
     return linuxWindow::resizeWindow(handle, width, height);
+#endif
+}
+
+void windowUtilities::moveWindow(SysHandle handle, const WindowRect& rect)
+{
+#ifdef WIN32
+    win32Window::moveWindow(handle, rect);
+#elif defined(__linux__)
+    linuxWindow::moveWindow(handle, rect);
 #endif
 }
 

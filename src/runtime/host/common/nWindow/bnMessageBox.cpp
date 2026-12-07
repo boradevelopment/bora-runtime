@@ -684,7 +684,7 @@ WindowCallbackCodes bnMessageBox::windowCallback(WindowEvent* event)
 
 
 
-            std::thread([=]() {
+            std::thread([=, this]() {
                 auto now = std::chrono::high_resolution_clock::now();
                 float durationSec = float(stream2->totalBytes) / (stream2->format.channels * (stream2->format.bitsPerSample / 8) * stream2->format.sampleRate);
 
@@ -850,6 +850,8 @@ WindowCallbackCodes bnMessageBox::windowCallback(WindowEvent* event)
         return WindowCallbackCodes::OKAY;
     }
         default:
-            return WindowCallbackCodes::DEFAULT;
+        return WindowCallbackCodes::DEFAULT;
     }
+
+    return WindowCallbackCodes::DEFAULT;
 }

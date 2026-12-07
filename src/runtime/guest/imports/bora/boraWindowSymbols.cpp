@@ -1,12 +1,19 @@
 // Apart of the BORA Runtime Source which uses the TAOSU License
 // Check LICENSE.md for more information regarding the BORA license.
-
 #include "boraWindowSymbols.h"
-#include "guest/bora/Commands.h"
+#include "guest/imports/bora/Commands.h"
 #include "guest/wasm/WasmTools.h"
 #include "nWindow/bnUserWindow.h"
 #include "tools/StringUtils.h"
+#include "guest/imports/templates/ImportCommandRegister.h"
+#include "guest/imports/templates/LinkerTemplate.h"
 
+COMMAND_REGISTER(window_register, "bora::window")
+{
+    LinkerTemplate::Function(linker, ns, "create", BoraWindowSymbols::createWindow);
+    LinkerTemplate::Function(linker, ns, "run", BoraWindowSymbols::runWindow);
+    LinkerTemplate::Function(linker, ns, "close", BoraWindowSymbols::closeWindow);
+}
 
 struct HostCommandListRecord;
 

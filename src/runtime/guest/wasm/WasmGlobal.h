@@ -16,12 +16,13 @@
 #include <stdexcept>
 
 #include "WasmModuleLoader.h"
-#include "clientSupervisor/ClientSupervisorManager.h"
+#include "supervisor/ClientSupervisorManager.h"
 #include "logging/Logger.h"
 #include "logging/LogManager.h"
 #include "logging/LogStream.h"
 #include "nNetworking/DomainSocketFactory.h"
 #include "nNetworking/IDomainSocket.h"
+#include "terminal/ITerminalSystem.h"
 
 #if defined(_WIN32)
     #include <windows.h>
@@ -48,7 +49,6 @@ std::unordered_set<std::string> loaded_libraries_;
 std::unordered_map<std::string, const WasmRuntimeModule*> library_instances_;
 const WasmRuntimeModule* mainModule = nullptr;
 std::shared_ptr<Logger> logger_;
-guestImports* globalSymbols = nullptr;
 fs::path application_dir_;
 std::atomic<i64> m_currentMemoryTail = (1 * 1024 * 1024);
 sUniquePointer<IMappedMemory> mapped_memory_;
@@ -118,7 +118,6 @@ sUnorderedMap<std::string, int64_t> module_table_bases_;
 u64 current_memory_offset_ = m_currentMemoryTail;
 u64 current_table_offset_ = 1;
 std::mutex linker_mutex_;
-sUniquePointer<ClientSupervisorManager> supervisor_ = nullptr;
 
 static WasmGlobal* mgr;
 
@@ -134,10 +133,15 @@ static constexpr int64_t align_to(int64_t offset, int64_t alignment) {
 
 
 public:
+    sUniquePointer<ITerminalSystem> terminal;
+    sUniquePointer<ClientSupervisorManager> supervisor_ = nullptr;
     std::mutex mtx;
     std::condition_variable was_filedescriptor_received;
+    std::atomic_bool fully_connected = false;
     WasmGlobal()
-    = default;
+    {
+        mgr = this;
+    }
 
     WasmGlobal(wasmtime_context_t* context, wasm_engine_t* engine, wasmtime_store_t* store, fs::path app_dir = fs::current_path());
 
@@ -146,7 +150,9 @@ public:
     }
 
     ~WasmGlobal()
-    = default;
+    {
+
+    }
 
     wasmtime_context_t* getContext() const {return context_; }
     wasm_engine_t* getEngine() const {return engine_; }
@@ -222,14 +228,12 @@ public:
             store_ = other.store_;
             application_dir_ = std::move(other.application_dir_);
             linker_ = other.linker_;
-            globalSymbols = other.globalSymbols;
             logger_ = std::move(other.logger_);
             supervisor_ = std::move(other.supervisor_);
             other.context_ = nullptr;
             other.engine_ = nullptr;
             other.store_ = nullptr;
             other.linker_ = nullptr;
-            other.globalSymbols = nullptr;
             mgr = this;
         }
         return *this;

@@ -57,24 +57,22 @@ public:
         if (!configuration->titleBarConfig) {
             configuration->titleBarConfig = new bnWindowTitlebarConfig();
         }
-
-        create(this);
         bool maximize = false;
         if (configuration->width < 1 && configuration->height < 1) {
             maximize = true;
 
-            configuration->width = windowUtilities::getScreenWidth(handle);
-            configuration->height = windowUtilities::getScreenHeight(handle);
+            configuration->width = windowUtilities::getScreenWidth(nullptr);
+            configuration->height = windowUtilities::getScreenHeight(nullptr);
         }
+        create(this);
 
         width = configuration->width;
         height = configuration->height;
         init();
-        windowUtilities::resizeWindow(handle, width, height);
+        windowUtilities::showWindow(handle);
         if (maximize) {
             windowUtilities::maximizeWindow(handle);
         }
-        windowUtilities::showWindow(handle);
     }
 
     void run() override;

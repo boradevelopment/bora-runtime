@@ -492,4 +492,9 @@ public:
         RequestExportedMethod<void>(instance, module, "free", &trap, &error, offset);
         logandDeleteWASMFail(error, trap, "Allocating Memory");
     }
+
+    static u8* getBaseMemoryOfModule(const WasmRuntimeModule* module)
+    {
+        return wasmtime_sharedmemory_data(module->sharedMemory);
+    }
 };

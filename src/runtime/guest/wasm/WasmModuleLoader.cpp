@@ -5,11 +5,10 @@
 
 #include <cstring>
 #include <sys/mman.h> // todo: abstract!
-
 #include "WasmCacheManager.h"
-#include "guest/templates/LinkerTemplate.h"
+#include "guest/imports/templates/LinkerTemplate.h"
 #include "guest/wasm/WasmTools.h"
-#include "guest/stl/thread.h"
+#include "guest/imports/stl/thread.h"
 #include "logging/Logger.h"
 #include "logging/LogManager.h"
 #include "logging/LogStream.h"
@@ -18,60 +17,12 @@
 #include "WasmRegistry.h"
 #include "memory/MappedMemoryFactory.h"
 #include "networking/supervisor/codecs/FileDescriptor.h"
-
-namespace fs = std::filesystem;
-
-// Get platform-appropriate cache directory
-static fs::path GetBoraCacheDirectory() {
-    fs::path cacheDir;
-
-#if defined(_WIN32)
-    const char* localAppData = std::getenv("LOCALAPPDATA");
-    if (localAppData) {
-        cacheDir = fs::path(localAppData) / "bora" / "cache";
-    } else {
-        cacheDir = fs::temp_directory_path() / "bora" / "cache";
-    }
-#elif defined(__APPLE__)
-    const char* home = std::getenv("HOME");
-    if (home) {
-        cacheDir = fs::path(home) / "Library" / "Caches" / "bora";
-    } else {
-        cacheDir = fs::temp_directory_path() / "bora" / "cache";
-    }
-#else // Linux / POSIX
-    const char* xdgCache = std::getenv("XDG_CACHE_HOME");
-    if (xdgCache && xdgCache[0] != '\0') {
-        cacheDir = fs::path(xdgCache) / "bora";
-    } else {
-        const char* home = std::getenv("HOME");
-        if (home) {
-            cacheDir = fs::path(home) / ".cache" / "bora";
-        } else {
-            cacheDir = fs::temp_directory_path() / "bora" / "cache";
-        }
-    }
+#ifdef NDEBUG
+#include "process/ProcessFactory.h"
+#include "terminal/TerminalFactory.h"
 #endif
 
-    // Ensure directory exists
-    std::error_code ec;
-    fs::create_directories(cacheDir, ec);
-
-    return cacheDir;
-}
-
-// todo: move somewhere?
-static std::string ComputeWasmChecksum(const std::vector<uint8_t>& wasmBytes) {
-    uint64_t hash = 14695981039346656037ULL; // FNV offset basis
-    for (uint8_t byte : wasmBytes) {
-        hash ^= byte;
-        hash *= 1099511628211ULL; // FNV prime
-    }
-
-    std::stringstream ss;
-    ss << std::hex << std::setw(16) << std::setfill('0') << hash;
-    return ss.str();
-}
+namespace fs = std::filesystem;
 
 // Helper to sanitize filename fallback if ID variable isn't present
 static std::string ExtractAppIDOrFallback(const V2Archive& boraApp, const char* tazaFileName) {
@@ -161,13 +112,13 @@ static bool read_file(const char *path, wasm_byte_vec_t *out_vector) {
     return true;
 }
 
-void WasmModuleLoader::clearCache()
-{
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(GetBoraCacheDirectory(), ec)) {
-        fs::remove_all(entry.path(), ec);
-    }
-}
+// void WasmModuleLoader::clearCache()
+// {
+//     std::error_code ec;
+//     for (const auto& entry : fs::directory_iterator(GetBoraCacheDirectory(), ec)) {
+//         fs::remove_all(entry.path(), ec);
+//     }
+// }
 
 bool get_module_memory_limits(const wasmtime_module_t* module, wasm_limits_t* out_limits) {
     if (!module || !out_limits) return false;
@@ -356,8 +307,268 @@ DylinkInfo ParseDylinkSection(const std::vector<uint8_t>& wasmBytes) {
     return info;
 }
 
-const WasmRuntimeModule* WasmModuleLoader::loadModuleByTAZA(WasmGlobal* linker, wasmtime_store_t* store, wasmtime_context_t* context, wasm_engine_t* engine,
-                                                      const char* tazaFileName, wasmtime_sharedmemory_t* shared_memory, const wasmtime_global_t* globalStack, bool isRecursed)
+WasmRuntimeModule* WasmModuleLoader::initializeModule(sSharedPointer<Logger>& logInstance, sUniquePointer<IMappedMemory>& mappedMemory, sString& appId, sString& checksum, WasmGlobal* global, sVec<u8>& vData, wasmtime_sharedmemory_t* shared_memory, const wasmtime_global_t* globalStack)
+{
+        auto context = global->getContext();
+        auto store = global->getStore();
+        auto engine = global->getEngine();
+        auto* module = new WasmRuntimeModule(appId, context, store); // register as soon as its created to prevent issues.
+        module->mainThread.store = store;
+        module->mainThread.context = context;
+        module->module = nullptr;
+        module->archiveMap = std::move(mappedMemory);
+
+        if (WasmCacheManager::doesCacheExist(appId.c_str(), checksum.c_str()) && !global->getDebugging())
+        {
+            LOG_INFO_VERBOSE(logInstance, 2) << "Cache file was found! App ID: " << appId << " Checksum: " << checksum;
+            auto cacheBytes = WasmCacheManager::loadAppFromCache(appId.c_str(), checksum.c_str());
+            if (!cacheBytes.empty()) {
+                module->module = CreateModuleFromAOTMemory(
+                    engine,
+                    cacheBytes.data(),
+                    cacheBytes.size()
+                );
+            }
+
+            // If deserialization failed (e.g. corrupted cache file), delete it so we recompile
+            if (module->module == nullptr) {
+                LOG_WARN_VERBOSE(logInstance, 1) << "Cache file is invalid, WASM will be reserialized.";
+                WasmCacheManager::invalidateAppHash(appId.c_str(), checksum.c_str());
+            }
+        }
+
+        if (module->module == nullptr) {
+            if (vData.empty()) {
+                delete module;
+                return nullptr;
+            }
+
+            // Compile raw WASM
+            module->module = CreateModuleFromWASMMemory(engine, vData.data(), vData.size());
+            if (module->module == nullptr) {
+                LOG_ERROR_VERBOSE(logInstance, 1) << "WASM file is invalid as module could not be created.";
+                delete module;
+                return nullptr;
+            }
+
+            if (!global->getDebugging()) WasmCacheManager::saveBytesToCache(appId.c_str(), &vData, module->module);
+        }
+        if (!global->getMainModule())
+        {
+            global->setMainModule(module);
+        }
+        vec8 buffer;
+        SupervisorCodecs::GeneralFileDescriptor(std::make_unique<SupervisorCodecs::TAZAArchiveMappingFileDescriptor>(appId)).serialize(buffer);
+        global->getSupervisor()->communicate(SendFileDescriptor, buffer.data(), buffer.size());
+        waitForFileDescriptor(global, module->archiveMap->getFileDescriptor());
+
+        if (global->getDebugging()) bwasmtime_store_debug_register_module(global->getStore(), module->module);
+        if (appMemoryLimits.min == 0)
+        {
+            if (get_module_memory_limits(module->module, &appMemoryLimits)) {
+                if (appMemoryLimits.max == 0 || appMemoryLimits.max == UINT32_MAX) {
+                    appMemoryLimits.max = 65536;
+                }
+            }
+        }
+
+
+        DylinkInfo dylink = ParseDylinkSection(vData);
+        int32_t slots = dylink.found ? dylink.table_size : EstimateTableSlotsFromElements(vData);
+        uint32_t memoryDataSize = dylink.found ? dylink.mem_size
+                                              : (EstimateMemorySizeFromDataSection(vData) + 4096);
+        global->addOnTail(memoryDataSize);
+        wasmtime_error_t *error = NULL;
+        for (const auto& libraryName : global->getMissingImports(module->module))
+        {
+           fs::path libraryPath = global->findLibrary(libraryName);
+            if (fs::exists(libraryPath))
+            {
+             if (!global->registerRuntimeLibrary(libraryName, libraryPath.generic_string()))
+             {
+                 LOG_ERROR(logInstance) << "Runtime library " << libraryName << " could not be registered! Contact the developers of the library!!!";
+                 return nullptr;
+             }
+            } else
+            {
+                LOG_ERROR(logInstance) << "Missing required runtime library " << libraryName << " not found!";
+                return nullptr;
+            }
+        }
+        if (!global->validateImports(module->module, appId))
+        {
+            return nullptr;
+        }
+
+
+        if (shared_memory == nullptr) shared_memory = global->getGlobalSharedMemory();
+        if (globalStack == nullptr) globalStack = global->getGlobalStack();
+
+        int64_t stack_low  = global->getTail();
+        int64_t stack_high = global->getTail() + WasmGlobal::getCommonStackSize();
+
+        if (globalStack == nullptr)
+        {
+            module->mainThread.globalStack = LinkerTemplate::GlobalI64(global->getLinker(), "env", "__stack_pointer", stack_high, true);
+            globalStack = &module->mainThread.globalStack;
+        } else
+        {
+            module->mainThread.globalStack = *globalStack;
+        }
+        LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Successfully registered shared __stack_pointer at offset: " << stack_high;
+
+        if (shared_memory == nullptr)
+        {
+            constexpr uint32_t WASM_PAGE_SIZE = 65536;
+            wasm_limits_t limits = appMemoryLimits;
+            if (limits.min < 256) limits.min = 256;
+            int64_t tail_bytes = global->getTail();
+            auto required_pages = static_cast<uint32_t>((tail_bytes + WASM_PAGE_SIZE - 1) / WASM_PAGE_SIZE);
+            // 2. Ensure limits.min is at least enough to hold the tail
+            if (limits.min < required_pages)
+            {
+                limits.min = required_pages;
+            }
+
+            if (limits.max < required_pages)
+            {
+                module->destroy();
+                return nullptr;
+            }
+
+            // 0x2000000 is the 32MB safeguard, we'll need it to fit everything.
+            size_t max_bytes = 0x2000000 + static_cast<size_t>(limits.max) * WASM_PAGE_SIZE;
+
+            // We need to put an additional 0x2000000 for the wasmtime safeguard
+            global->setMappedMemory(MappedMemoryFactory::allocate(max_bytes, 0x2000000));
+            if (global->getMainMemoryMapping()->getFileDescriptor() == -1) {
+                module->destroy();
+                return nullptr;
+            }
+
+            wasm_memorytype_t* mem_type;
+            wasmtime_memorytype_new(limits.min, true, limits.max, true, true, 16, &mem_type);
+            error = wasmtime_sharedmemory_new_with_handle(
+                                        engine,
+                                        mem_type,
+                                        global->getMainMemoryMapping()->getFileDescriptor(),
+                                        &module->sharedMemory
+                                    );
+
+            if (WasmTools::logandDeleteWASMFail(error, "Shared Memory Init"))
+            {
+                module->destroy();
+                return nullptr;
+            }
+            wasm_memorytype_delete(mem_type);
+
+            vec8 buffer2;
+            SupervisorCodecs::GeneralFileDescriptor(std::make_unique<SupervisorCodecs::WasmMemoryMappingFileDescriptor>()).serialize(buffer2);
+            global->getSupervisor()->communicate(SendFileDescriptor, buffer2.data(), buffer2.size());
+            waitForFileDescriptor(global, global->getMainMemoryMapping()->getFileDescriptor());
+        } else
+        {
+            module->sharedMemory = shared_memory;
+        }
+
+        wasmtime_extern_t mem_extern;
+        mem_extern.kind = WASMTIME_EXTERN_SHAREDMEMORY;
+        mem_extern.of.sharedmemory = module->sharedMemory;
+
+        error = LinkerTemplate::Define(global->getLinker(), "env", "memory", &mem_extern);
+        if (WasmTools::logandDeleteWASMFail(error, "Memory Definition")) {
+            module->destroy();
+            return nullptr;
+        }
+
+        if (global->getGlobalTable() == nullptr)
+        {
+            // todo: update c-api to remove this bullshit.
+            module->mainThread.sharedTable = WasmTools::createTable(engine, context, global);
+        }
+        else
+        {
+            module->mainThread.sharedTable = *global->getGlobalTable();
+        }
+
+        wasmtime_extern_t table_extern;
+        table_extern.kind = WASMTIME_EXTERN_TABLE;
+        table_extern.of.table = module->mainThread.sharedTable;
+        error = LinkerTemplate::Define(global->getLinker(), "env", "__indirect_function_table", &table_extern);
+        if (WasmTools::logandDeleteWASMFail(error, "Table Define Error")) {
+            module->destroy();
+            return nullptr;
+        }
+
+        LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Successfully registered shared table";
+        int64_t memoryBaseOffset = global->get_module_memory_base(appId, dylink.found ? (1 << dylink.mem_align) : 16, memoryDataSize); // e.g., 0 or dynamic heap offset
+        int64_t tableBaseOffset  = global->get_module_table_base(appId, dylink.found ? (1 << dylink.table_align) : 1, slots);  // e.g., 0 or dynamic table index
+        module->mainThread.globalMemoryBase = LinkerTemplate::GlobalI64(global->getLinker(), "env", "__memory_base", memoryBaseOffset, false);
+        module->mainThread.globalTableBase = LinkerTemplate::GlobalI64(global->getLinker(), "env", "__table_base", tableBaseOffset, false);
+        module->memoryBaseValue = memoryBaseOffset;
+        module->tableBaseValue = tableBaseOffset;
+
+        LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Dynamic bases set -> __memory_base: "
+                                         << module->memoryBaseValue << ", __table_base: " << module->tableBaseValue
+                                         << ", __heap_base: " << (global->getTail() + WasmGlobal::getCommonStackSize()) << ", __stack_low: " << stack_low
+                                         << ", __stack_high: " << stack_high;
+
+
+        LinkerTemplate::GlobalI64(global->getLinker(), "GOT.mem", "__heap_base", global->getTail() + WasmGlobal::getCommonStackSize(), true);
+        LinkerTemplate::GlobalI64(global->getLinker(), "GOT.mem", "__stack_low", stack_low, true);
+        LinkerTemplate::GlobalI64(global->getLinker(), "GOT.mem", "__stack_high", stack_high, true);
+        wasmtime_context_set_epoch_deadline(context, 0);
+        wasm_trap_t *trap = nullptr;
+        wasmtime_call_future_t *future = wasmtime_linker_instantiate_async(global->getLinker(), context, module->module, &module->mainThread.instance, &trap, &error);
+        while (!wasmtime_call_future_poll(future)) {
+            std::this_thread::yield();
+        }
+
+        wasmtime_call_future_delete(future);
+        if (WasmTools::logandDeleteWASMFail(error, trap, appId+" Linker Initalize") )
+        {
+             module->destroy();
+             return nullptr;
+        }
+
+        wasmtime_func_t func;
+        if (WasmTools::getFunctionInInstance(&module->mainThread, "__wasm_apply_data_relocs", &func))
+        { // some libraries do not contain data.
+            WasmTools::CallWASMFunction<void>(&module->mainThread, module, func, &trap, &error);
+            if (WasmTools::logandDeleteWASMFail(error, trap, appId+" Relocation Call"))
+            {
+                module->destroy();
+                return nullptr;
+            }
+        }
+
+        if (BoraThreadSymbols::threads.empty())
+        {
+            BoraThreadSymbols::CreateMainThread(module);
+        }
+        global->setGlobalSharedMemory(module->sharedMemory);
+        global->setGlobalTable(&module->mainThread.sharedTable);
+        global->setGlobalStackPointer(&module->mainThread.globalStack);
+
+         return module;
+}
+
+void WasmModuleLoader::waitForFileDescriptor(WasmGlobal* global, int fd)
+{
+    {
+        std::unique_lock<std::mutex> lock(global->mtx);
+        global->was_filedescriptor_received.wait(lock);
+    }
+
+    global->getSupervisor()->getSocket()->send_fd(fd);
+    {
+        std::unique_lock<std::mutex> lock(global->mtx);
+        global->was_filedescriptor_received.wait(lock);
+    }
+}
+
+const WasmRuntimeModule* WasmModuleLoader::loadModuleByTAZA(WasmGlobal* global,
+                                                            const char* tazaFileName, wasmtime_sharedmemory_t* shared_memory, const wasmtime_global_t* globalStack, bool isRecursed)
 {
     auto logInstance = LogManager::instance().getLogger("bora.module");
     V2Archive boraApp;
@@ -403,391 +614,87 @@ const WasmRuntimeModule* WasmModuleLoader::loadModuleByTAZA(WasmGlobal* linker, 
             return nullptr; // what are we going to do nothing?
         }
         std::string appId = ExtractAppIDOrFallback(boraApp, tazaFileName);
+#ifdef NDEBUG
+        if (!AppParam::has("noseperateterminal"))
+        {
+            global->terminal = TerminalFactory::openTerminalWithRelay(ProcessFactory::self()->pid(), appId);
+            if (!global->terminal) return nullptr;
+        }
+#endif
         std::string checksum = WasmCacheManager::ComputeWasmChecksum(vData);
-        fs::path cacheDir = GetBoraCacheDirectory();
-
-        auto* module = new WasmRuntimeModule(appId, context, store); // register as soon as its created to prevent issues.
-        module->mainThread.store = store;
-        module->mainThread.context = context;
-        module->module = nullptr;
-        module->archiveMap = std::move(mappedMemory);
-
-        if (WasmCacheManager::doesCacheExist(appId.c_str(), checksum.c_str()) && !linker->getDebugging())
-        {
-            LOG_INFO_VERBOSE(logInstance, 2) << "Cache file was found! App ID: " << appId << " Checksum: " << checksum;
-            auto cacheBytes = WasmCacheManager::loadAppFromCache(appId.c_str(), checksum.c_str());
-            if (!cacheBytes.empty()) {
-                module->module = CreateModuleFromAOTMemory(
-                    engine,
-                    cacheBytes.data(),
-                    cacheBytes.size()
-                );
-            }
-
-            // If deserialization failed (e.g. corrupted cache file), delete it so we recompile
-            if (module->module == nullptr) {
-                LOG_WARN_VERBOSE(logInstance, 1) << "Cache file is invalid, WASM will be reserialized.";
-                WasmCacheManager::invalidateAppHash(appId.c_str(), checksum.c_str());
-            }
-        }
-
-        if (module->module == nullptr) {
-            if (vData.empty()) {
-                delete module;
-                return nullptr;
-            }
-
-            // Compile raw WASM
-            module->module = CreateModuleFromWASMMemory(engine, vData.data(), vData.size());
-            if (module->module == nullptr) {
-                LOG_ERROR_VERBOSE(logInstance, 1) << "WASM file is invalid as module could not be created.";
-                delete module;
-                return nullptr;
-            }
-
-            if (!linker->getDebugging()) WasmCacheManager::saveBytesToCache(appId.c_str(), &vData, module->module);
-        }
-        if (!linker->getMainModule())
-        {
-            linker->setMainModule(module);
-        }
-        vec8 buffer;
-        SupervisorCodecs::GeneralFileDescriptor(std::make_unique<SupervisorCodecs::TAZAArchiveMappingFileDescriptor>(appId)).serialize(buffer);
-        linker->getSupervisor()->communicate(SendFileDescriptor, buffer.data(), buffer.size());
-        {
-            std::unique_lock<std::mutex> lock(linker->mtx);
-            linker->was_filedescriptor_received.wait(lock);
-        }
-
-        linker->getSupervisor()->getSocket()->send_fd(module->archiveMap->getFileDescriptor());
-        {
-            std::unique_lock<std::mutex> lock(linker->mtx);
-            linker->was_filedescriptor_received.wait(lock);
-        }
-
-        if (linker->getDebugging()) bwasmtime_store_debug_register_module(linker->getStore(), module->module);
-        if (appMemoryLimits.min == 0)
-        {
-            if (get_module_memory_limits(module->module, &appMemoryLimits)) {
-                if (appMemoryLimits.max == 0 || appMemoryLimits.max == UINT32_MAX) {
-                    appMemoryLimits.max = 65536;
-                }
-            }
-        }
-
+        auto module = initializeModule(logInstance, mappedMemory, appId, checksum, global, vData, shared_memory, globalStack);
         auto logoV2File = boraApp.header.files.find(L"logo");
         if (logoV2File != boraApp.header.files.end()) module->logoData = boraApp.header.getV2File(boraAppInputStream,logoV2File->second, boraApp.iv, boraApp.key);
 
-        DylinkInfo dylink = ParseDylinkSection(vData);
-        int32_t slots = dylink.found ? dylink.table_size : EstimateTableSlotsFromElements(vData);
-        uint32_t memoryDataSize = dylink.found ? dylink.mem_size
-                                              : (EstimateMemorySizeFromDataSection(vData) + 4096);
-        linker->addOnTail(memoryDataSize);
-        wasmtime_error_t *error = NULL;
-        for (const auto& libraryName : linker->getMissingImports(module->module))
-        {
-           fs::path libraryPath = linker->findLibrary(libraryName);
-            if (fs::exists(libraryPath))
-            {
-             if (!linker->registerRuntimeLibrary(libraryName, libraryPath.generic_string()))
-             {
-                 LOG_ERROR(logInstance) << "Runtime library " << libraryName << " could not be registered! Contact the developers of the library!!!";
-                 return nullptr;
-             }
-            } else
-            {
-                LOG_ERROR(logInstance) << "Missing required runtime library " << libraryName << " not found!";
-                return nullptr;
-            }
-        }
-        if (!linker->validateImports(module->module, appId))
-        {
-            return nullptr;
-        }
-
-
-        if (shared_memory == nullptr) shared_memory = linker->getGlobalSharedMemory();
-        if (globalStack == nullptr) globalStack = linker->getGlobalStack();
-
-        int64_t stack_low  = linker->getTail();
-        int64_t stack_high = linker->getTail() + WasmGlobal::getCommonStackSize();
-
-        if (globalStack == nullptr)
-        {
-            wasm_valtype_t* valtype = wasm_valtype_new(WASM_I64);
-            wasm_globaltype_t* gtype = wasm_globaltype_new(valtype, WASM_VAR);
-
-            wasmtime_val_t init_val;
-            init_val.kind = WASMTIME_I64;
-            init_val.of.i64 = stack_high;
-
-            error = wasmtime_global_new(context, gtype, &init_val, &module->mainThread.globalStack);
-            wasm_globaltype_delete(gtype);
-
-            if (WasmTools::logandDeleteWASMFail(error, "Global Stack")) {
-                module->destroy();
-                return nullptr;
-            }
-
-        globalStack = &module->mainThread.globalStack;
-        } else
-        {
-            module->mainThread.globalStack = *globalStack;
-        }
-
-        wasmtime_extern_t stack_extern;
-        stack_extern.kind = WASMTIME_EXTERN_GLOBAL;
-        stack_extern.of.global = *globalStack;
-
-        error = wasmtime_linker_define(
-            linker->getLinker(),
-            context,
-            "env", strlen("env"),
-            "__stack_pointer", strlen("__stack_pointer"),
-            &stack_extern
-        );
-
-        if (WasmTools::logandDeleteWASMFail(error, "Stack Pointer Define")) {
-            module->destroy();
-            return nullptr;
-        }
-
-        LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Successfully registered shared __stack_pointer at offset: " << stack_high;
-
-        if (shared_memory == nullptr)
-        {
-            constexpr uint32_t WASM_PAGE_SIZE = 65536;
-            wasm_limits_t limits = appMemoryLimits;
-            if (limits.min < 256) limits.min = 256;
-            // check if limit.max can fit tail
-            int64_t tail_bytes = linker->getTail();
-            auto required_pages = static_cast<uint32_t>((tail_bytes + WASM_PAGE_SIZE - 1) / WASM_PAGE_SIZE);
-
-            // 2. Ensure limits.min is at least enough to hold the tail
-            if (limits.min < required_pages)
-            {
-                limits.min = required_pages;
-            }
-
-            if (limits.max < required_pages)
-            {
-                module->destroy();
-                return nullptr;
-            }
-
-            // 0x2000000 is the 32MB safeguard, we'll need it to fit everything.
-            size_t max_bytes = 0x2000000 + static_cast<size_t>(limits.max) * WASM_PAGE_SIZE;
-
-            // We need to put an additional 0x2000000 for the wasmtime safeguard
-            linker->setMappedMemory(MappedMemoryFactory::allocate(max_bytes, 0x2000000));
-            if (linker->getMainMemoryMapping()->getFileDescriptor() == -1) {
-                module->destroy();
-                return nullptr;
-            }
-
-            wasm_memorytype_t* mem_type;
-            wasmtime_memorytype_new(limits.min, true, limits.max, true, true, 16, &mem_type);
-            error = wasmtime_sharedmemory_new_with_handle(
-                                        engine,
-                                        mem_type,
-                                        linker->getMainMemoryMapping()->getFileDescriptor(),
-                                        &module->sharedMemory
-                                    );
-
-            if (WasmTools::logandDeleteWASMFail(error, "Shared Memory Init"))
-            {
-                module->destroy();
-                return nullptr;
-            }
-            wasm_memorytype_delete(mem_type);
-
-            vec8 buffer2;
-            SupervisorCodecs::GeneralFileDescriptor(std::make_unique<SupervisorCodecs::WasmMemoryMappingFileDescriptor>()).serialize(buffer2);
-            linker->getSupervisor()->communicate(SendFileDescriptor, buffer2.data(), buffer2.size());
-            {
-                std::unique_lock<std::mutex> lock(linker->mtx);
-                linker->was_filedescriptor_received.wait(lock);
-            }
-            linker->getSupervisor()->getSocket()->send_fd(linker->getMainMemoryMapping()->getFileDescriptor());
-            {
-                std::unique_lock<std::mutex> lock(linker->mtx);
-                linker->was_filedescriptor_received.wait(lock);
-            }
-
-        } else
-        {
-            module->sharedMemory = shared_memory;
-        }
-
-        wasmtime_extern_t mem_extern;
-        mem_extern.kind = WASMTIME_EXTERN_SHAREDMEMORY;
-        mem_extern.of.sharedmemory = module->sharedMemory;
-
-        wasmtime_linker_define(
-            linker->getLinker(),
-            context,
-            "env", 3,        // Module namespace (e.g., "env")
-            "memory", 6,     // Import name
-            &mem_extern
-        );
-
-
-        if (linker->getGlobalTable() == nullptr)
-        {
-            // todo: update c-api to remove this bullshit.
-            module->mainThread.sharedTable = WasmTools::createTable(engine, context, linker);
-        }
-        else
-        {
-            module->mainThread.sharedTable = *linker->getGlobalTable();
-        }
-
-        wasmtime_extern_t table_extern;
-        table_extern.kind = WASMTIME_EXTERN_TABLE;
-        table_extern.of.table = module->mainThread.sharedTable;
-
-        error = wasmtime_linker_define(
-            linker->getLinker(),
-            context,
-            "env", 3,
-            "__indirect_function_table", 25,
-            &table_extern
-        );
-
-        if (WasmTools::logandDeleteWASMFail(error, "Table Define Error")) {
-            module->destroy();
-            return nullptr;
-        }
-        LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Successfully registered shared table";
-
-        int64_t memoryBaseOffset = linker->get_module_memory_base(appId, dylink.found ? (1 << dylink.mem_align) : 16, memoryDataSize); // e.g., 0 or dynamic heap offset
-        int64_t tableBaseOffset  = linker->get_module_table_base(appId, dylink.found ? (1 << dylink.table_align) : 1, slots);  // e.g., 0 or dynamic table index
-
-        {
-            wasm_valtype_t* valtype = wasm_valtype_new(WASM_I64);
-            wasm_globaltype_t* gtype = wasm_globaltype_new(valtype, WASM_CONST);
-
-            wasmtime_val_t init_val;
-            init_val.kind = WASMTIME_I64;
-            init_val.of.i64 = memoryBaseOffset;
-
-            error = wasmtime_global_new(context, gtype, &init_val, &module->mainThread.globalMemoryBase);
-            wasm_globaltype_delete(gtype);
-
-            if (WasmTools::logandDeleteWASMFail(error, "Memory Base Init")) {
-                module->destroy();
-                return nullptr;
-            }
-
-            wasmtime_extern_t mem_base_extern;
-            mem_base_extern.kind = WASMTIME_EXTERN_GLOBAL;
-            mem_base_extern.of.global = module->mainThread.globalMemoryBase;
-
-            error = wasmtime_linker_define(
-                linker->getLinker(),
-                context,
-                "env", 3,
-                "__memory_base", 13,
-                &mem_base_extern
-            );
-
-            if (WasmTools::logandDeleteWASMFail(error, "Memory Base Define")) {
-                module->destroy();
-                return nullptr;
-            }
-        }
-
-        // 2. Define __table_base (env.__table_base : i64)
-        {
-            wasm_valtype_t* valtype = wasm_valtype_new(WASM_I64);
-            wasm_globaltype_t* gtype = wasm_globaltype_new(valtype, WASM_CONST);
-
-            wasmtime_val_t init_val;
-            init_val.kind = WASMTIME_I64;
-            init_val.of.i64 = tableBaseOffset;
-
-            error = wasmtime_global_new(context, gtype, &init_val, &module->mainThread.globalTableBase);
-            wasm_globaltype_delete(gtype);
-
-            if (WasmTools::logandDeleteWASMFail(error, "Table Base Init")) {
-                module->destroy();
-                return nullptr;
-            }
-
-            wasmtime_extern_t table_base_extern;
-            table_base_extern.kind = WASMTIME_EXTERN_GLOBAL;
-            table_base_extern.of.global = module->mainThread.globalTableBase;
-
-            error = wasmtime_linker_define(
-                linker->getLinker(),
-                context,
-                "env", 3,
-                "__table_base", 12,
-                &table_base_extern
-            );
-
-            if (WasmTools::logandDeleteWASMFail(error, "Table Base Define")) {
-                module->destroy();
-                return nullptr;
-            }
-        }
-
-
-    module->memoryBaseValue = memoryBaseOffset;
-    module->tableBaseValue = tableBaseOffset;
-
-
-    LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Dynamic bases set -> __memory_base: "
-                                     << module->memoryBaseValue << ", __table_base: " << module->tableBaseValue
-                                     << ", __heap_base: " << (linker->getTail() + WasmGlobal::getCommonStackSize()) << ", __stack_low: " << stack_low
-                                     << ", __stack_high: " << stack_high;
-
-
-    LinkerTemplate::GlobalI64(linker->getLinker(), "GOT.mem", "__heap_base", linker->getTail() + WasmGlobal::getCommonStackSize(), true);
-    LinkerTemplate::GlobalI64(linker->getLinker(), "GOT.mem", "__stack_low", stack_low, true);
-    LinkerTemplate::GlobalI64(linker->getLinker(), "GOT.mem", "__stack_high", stack_high, true);
-    wasmtime_context_set_epoch_deadline(context, 0);
-    wasm_trap_t *trap = nullptr;
-    wasmtime_call_future_t *future = wasmtime_linker_instantiate_async(linker->getLinker(), context, module->module, &module->mainThread.instance, &trap, &error);
-    while (!wasmtime_call_future_poll(future)) {
-        std::this_thread::yield();
+        return module;
     }
-
-    wasmtime_call_future_delete(future);
-    if (WasmTools::logandDeleteWASMFail(error, trap, appId+" Linker Initalize") )
-    {
-         module->destroy();
-         return nullptr;
-    }
-
-    wasmtime_func_t func;
-    if (WasmTools::getFunctionInInstance(&module->mainThread, "__wasm_apply_data_relocs", &func))
-    { // some libraries do not contain data.
-        WasmTools::CallWASMFunction<void>(&module->mainThread, module, func, &trap, &error);
-        if (WasmTools::logandDeleteWASMFail(error, trap, appId+" Relocation Call"))
-        {
-            module->destroy();
-            return nullptr;
-        }
-    }
-
-    if (BoraThreadSymbols::threads.empty())
-    {
-        BoraThreadSymbols::CreateMainThread(module);
-    }
-    linker->setGlobalSharedMemory(module->sharedMemory);
-    linker->setGlobalTable(&module->mainThread.sharedTable);
-    linker->setGlobalStackPointer(&module->mainThread.globalStack);
-
-    return module;
-}
-
-
 
 }
 
-const WasmThreadInstance* WasmModuleLoader::createThreadInstance(WasmGlobal* linker, wasmtime_store_t* store, wasmtime_context_t* context,
-   const WasmRuntimeModule* module, u64 stackOffset)
+const WasmRuntimeModule* WasmModuleLoader::loadModuleByFilename(WasmGlobal* linker, sString& appId, const char* filePath)
+{
+    auto logInstance = LogManager::instance().getLogger("bora.module");
+    if (!filePath || filePath[0] == '\0')
+    {
+        return nullptr;
+    }
+
+    // Open a new binary IO stream positioned at the end to get file size
+    std::ifstream fileStream(filePath, std::ios::binary | std::ios::ate);
+    if (!fileStream.is_open())
+    {
+        return nullptr;
+    }
+
+    const std::streamsize signedSize = fileStream.tellg();
+    if (signedSize <= 0)
+    {
+        return nullptr;
+    }
+    const size_t fileSize = static_cast<size_t>(signedSize);
+
+    // Seek back to the start of the stream
+    fileStream.seekg(0, std::ios::beg);
+    if (!fileStream.good())
+    {
+        return nullptr;
+    }
+
+    auto mappedMemory = MappedMemoryFactory::allocate(fileSize);
+    if (!mappedMemory || !mappedMemory->getData())
+    {
+        return nullptr;
+    }
+
+    if (!fileStream.read(reinterpret_cast<char*>(mappedMemory->getData()), signedSize))
+    {
+        return nullptr;
+    }
+
+    auto vData = vec8(mappedMemory->getData(), mappedMemory->getData() + fileSize);
+    std::string checksum = WasmCacheManager::ComputeWasmChecksum(vData);
+
+    return initializeModule(logInstance, mappedMemory, appId, checksum, linker, vData);
+}
+
+const WasmRuntimeModule* WasmModuleLoader::loadModuleByMemory(WasmGlobal* linker, sString& appId, u8* data, u64 size)
+{
+    auto logInstance = LogManager::instance().getLogger("bora.module");
+    auto mappedMemory = MappedMemoryFactory::copy(data, size);
+    if (!mappedMemory || !mappedMemory->getData())
+    {
+        return nullptr;
+    }
+
+    auto vData = vec8(mappedMemory->getData(), mappedMemory->getData() + size);
+    std::string checksum = WasmCacheManager::ComputeWasmChecksum(vData);
+
+    return initializeModule(logInstance, mappedMemory, appId, checksum, linker, vData);
+}
+
+
+const WasmThreadInstance* WasmModuleLoader::createThreadInstance(WasmGlobal* global, wasmtime_store_t* store, wasmtime_context_t* context,
+                                                                 const WasmRuntimeModule* module, u64 stackOffset)
 {
     auto logInstance = LogManager::instance().getLogger("bora.thread.module");
     auto* instance = new WasmThreadInstance(module->appId, context, store);
@@ -795,124 +702,27 @@ const WasmThreadInstance* WasmModuleLoader::createThreadInstance(WasmGlobal* lin
     int64_t stack_low  = stackOffset;
     int64_t stack_high = stack_low + WasmGlobal::getCommonStackSize();
 
-{
-    wasm_valtype_t* valtype = wasm_valtype_new(WASM_I64);
-    wasm_globaltype_t* gtype = wasm_globaltype_new(valtype, WASM_VAR);
+    instance->globalStack = LinkerTemplate::GlobalI64(global->getLinker(), "env", "__stack_pointer", stack_high, true, context);
+    LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Successfully registered shared __stack_pointer at offset: " << stack_high;
+    instance->sharedTable = WasmTools::createTable(global->getEngine(), context, global);
+    wasmtime_extern_t table_extern;
+    table_extern.kind = WASMTIME_EXTERN_TABLE;
+    table_extern.of.table = instance->sharedTable;
 
-    wasmtime_val_t init_val;
-    init_val.kind = WASMTIME_I64;
-    init_val.of.i64 = stack_high;
-
-    error = wasmtime_global_new(context, gtype, &init_val, &instance->globalStack);
-    wasm_globaltype_delete(gtype);
-
-    if (WasmTools::logandDeleteWASMFail(error, "Global Stack")) {
-        delete instance;
-        return nullptr;
-    }
-
-    wasmtime_extern_t stack_extern;
-    stack_extern.kind = WASMTIME_EXTERN_GLOBAL;
-    stack_extern.of.global = instance->globalStack;
-
-    error = wasmtime_linker_define(
-        linker->getLinker(),
-        context,
-        "env", strlen("env"),
-        "__stack_pointer", strlen("__stack_pointer"),
-        &stack_extern
+    error = LinkerTemplate::Define(
+        global->getLinker(),
+        "env",
+        "__indirect_function_table",
+        &table_extern,
+        context
     );
 
-    if (WasmTools::logandDeleteWASMFail(error, "Stack Pointer Define")) {
-        delete instance;
-        return nullptr;
-    }
-    LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Successfully registered shared __stack_pointer at offset: " << stack_high;
-
-        instance->sharedTable = WasmTools::createTable(linker->getEngine(), context, linker);
-        wasmtime_extern_t table_extern;
-        table_extern.kind = WASMTIME_EXTERN_TABLE;
-        table_extern.of.table = instance->sharedTable;
-        error = wasmtime_linker_define(
-            linker->getLinker(),
-            context,
-            "env", 3,
-            "__indirect_function_table", 25,
-            &table_extern
-        );
-        }
-        {
-            wasm_valtype_t* valtype = wasm_valtype_new(WASM_I64);
-            wasm_globaltype_t* gtype = wasm_globaltype_new(valtype, WASM_CONST);
-
-            wasmtime_val_t init_val;
-            init_val.kind = WASMTIME_I64;
-            init_val.of.i64 = module->memoryBaseValue;
-
-            error = wasmtime_global_new(context, gtype, &init_val, &instance->globalMemoryBase);
-            wasm_globaltype_delete(gtype);
-
-            if (WasmTools::logandDeleteWASMFail(error, "Memory Base Init")) {
-                delete instance;
-                return nullptr;
-            }
-
-            wasmtime_extern_t mem_base_extern;
-            mem_base_extern.kind = WASMTIME_EXTERN_GLOBAL;
-            mem_base_extern.of.global = instance->globalMemoryBase;
-
-            error = wasmtime_linker_define(
-                linker->getLinker(),
-                context,
-                "env", 3,
-                "__memory_base", 13,
-                &mem_base_extern
-            );
-
-            if (WasmTools::logandDeleteWASMFail(error, "Memory Base Define")) {
-                delete instance;
-                return nullptr;
-            }
-        }
-
-        // 2. Define __table_base (env.__table_base : i64)
-        {
-            wasm_valtype_t* valtype = wasm_valtype_new(WASM_I64);
-            wasm_globaltype_t* gtype = wasm_globaltype_new(valtype, WASM_CONST);
-
-            wasmtime_val_t init_val;
-            init_val.kind = WASMTIME_I64;
-            init_val.of.i64 = module->tableBaseValue;
-
-            error = wasmtime_global_new(context, gtype, &init_val, &instance->globalTableBase);
-            wasm_globaltype_delete(gtype);
-
-            if (WasmTools::logandDeleteWASMFail(error, "Table Base Init")) {
-                delete instance;
-                return nullptr;
-            }
-
-            wasmtime_extern_t table_base_extern;
-            table_base_extern.kind = WASMTIME_EXTERN_GLOBAL;
-            table_base_extern.of.global = instance->globalTableBase;
-
-            error = wasmtime_linker_define(
-                linker->getLinker(),
-                context,
-                "env", 3,
-                "__table_base", 12,
-                &table_base_extern
-            );
-
-            if (WasmTools::logandDeleteWASMFail(error, "Table Base Define")) {
-                delete instance;
-                return nullptr;
-            }
-        }
+    instance->globalMemoryBase = LinkerTemplate::GlobalI64(global->getLinker(), "env", "__memory_base", module->memoryBaseValue, false, context);
+    instance->globalTableBase = LinkerTemplate::GlobalI64(global->getLinker(), "env", "__table_base", module->tableBaseValue, false, context);
 
     LOG_INFO_VERBOSE(logInstance, 2) << "[Linker] Dynamic bases set -> __memory_base: "
                                      << module->memoryBaseValue << ", __table_base: " << module->tableBaseValue
-                                     << ", __heap_base: " << (linker->getTail() + WasmGlobal::getCommonStackSize())  << ", __stack_low: " << stack_low
+                                     << ", __heap_base: " << (global->getTail() + WasmGlobal::getCommonStackSize())  << ", __stack_low: " << stack_low
                                      << ", __stack_high: " << stack_high;
 
     if (WasmTools::logandDeleteWASMFail(error, "Thread Table Define Error")) {
@@ -920,12 +730,12 @@ const WasmThreadInstance* WasmModuleLoader::createThreadInstance(WasmGlobal* lin
         return nullptr;
     }
 
-    LinkerTemplate::GlobalI64(linker->getLinker(), "GOT.mem", "__heap_base", linker->getTail() + WasmGlobal::getCommonStackSize(), true, context);
-    LinkerTemplate::GlobalI64(linker->getLinker(), "GOT.mem", "__stack_low", stack_low, true, context);
-    LinkerTemplate::GlobalI64(linker->getLinker(), "GOT.mem", "__stack_high", stack_high, true, context);
+    LinkerTemplate::GlobalI64(global->getLinker(), "GOT.mem", "__heap_base", global->getTail() + WasmGlobal::getCommonStackSize(), true, context);
+    LinkerTemplate::GlobalI64(global->getLinker(), "GOT.mem", "__stack_low", stack_low, true, context);
+    LinkerTemplate::GlobalI64(global->getLinker(), "GOT.mem", "__stack_high", stack_high, true, context);
 
     wasm_trap_t *trap = nullptr;
-    wasmtime_call_future_t *future = wasmtime_linker_instantiate_async(linker->getLinker(), context, module->module, &instance->instance, &trap, &error);
+    wasmtime_call_future_t *future = wasmtime_linker_instantiate_async(global->getLinker(), context, module->module, &instance->instance, &trap, &error);
     while (!wasmtime_call_future_poll(future)) {
         std::this_thread::yield();
     }
@@ -934,7 +744,7 @@ const WasmThreadInstance* WasmModuleLoader::createThreadInstance(WasmGlobal* lin
     if (WasmTools::logandDeleteWASMFail(error, trap, module->appId+" Linker Initalize") )
     {
         delete instance;
-         return nullptr;
+        return nullptr;
     }
     
     return instance;

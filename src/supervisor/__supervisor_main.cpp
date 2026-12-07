@@ -13,6 +13,9 @@
 #include "networking/supervisor/hooks/SupervisorHookRegister.h"
 #include "nNetworking/DomainSocketFactory.h"
 #include "nNetworking/IDomainSocket.h"
+#include "nWindow/bnUserWindow.h"
+#include "nWindow/bnWindowAbstracts.h"
+#include "process/ProcessFactory.h"
 
 
 void signal_handler(int signum) {
@@ -29,8 +32,32 @@ inline std::string getCurrentDateString() {
     return oss.str();
 }
 
+static void updateFunction(bnUserWindow* window, void* userObject, unsigned int msg, uintptr_t wParam, intptr_t lParam) {
+    if (msg == ON_UPDATE){
+        // std::this_thread::sleep_for(std::chrono::milliseconds(5000));
+    }
+}
+
+
 int
 supervisor_main(int argc, char *argv[]){
+    auto e = new bnWindowTitlebarConfig();
+    e->buttonHoverColor = { 25, 25, 25 };
+    e->borderColor = { 255, 255, 255 };
+    e->enabled = true;
+
+    auto win = new bnUserWindow({ 0, 0, nullptr, L"BoraError1", L"Wano's application", -1, new Data(R"(./borat.png)"),
+    {
+
+        0, 0, 0,1,
+
+    }, {0,0,0}, 8, true, e, updateFunction });
+    win->run();
+    delete win;
+    delete e;
+
+    return 0;
+
     auto rootLogger = LogManager::instance().getLogger("root");
     rootLogger->clearAppenders();
     // should be somewhere good for logging, the file format will be bora-supervisor-[date]
@@ -45,11 +72,21 @@ supervisor_main(int argc, char *argv[]){
     std::signal(SIGINT, signal_handler);
     SupervisorHookRegister::registerServer();
 
+    ProcessFactory::self()->changeName("BORA-SUPERVISOR");
     SupervisorGlobal::instance().getSocketManager()->open();
+#ifndef NDEBUG
+    auto debugLogger = LogManager::instance().getLogger("debug");
+    debugLogger->addAppender(std::make_shared<ConsoleAppender>());
+    LOG_INFO(debugLogger) << "Press Enter to kill the supervisor";
+    std::cin.get();
+#else
     while (SupervisorGlobal::instance().keep_running)
     {
         std::this_thread::yield();
     }
+
+#endif
+
     SupervisorGlobal::instance().getSocketManager()->close();
     return 0;
 }

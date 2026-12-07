@@ -1,6 +1,22 @@
 #include "thread.h"
 #include <ranges>
 #include "nThread/ThreadUtilities.h"
+#include "guest/imports/templates/ImportCommandRegister.h"
+
+COMMAND_REGISTER(thread_register, "bora::thread")
+{
+    LinkerTemplate::Function(linker, ns, "createThread", BoraThreadSymbols::create_thread);
+    LinkerTemplate::Function(linker, ns, "joinThread", BoraThreadSymbols::join_thread);
+    LinkerTemplate::Function(linker, ns, "interruptThread", BoraThreadSymbols::interrupt_thread);
+    LinkerTemplate::Function(linker, ns, "resumeThread", BoraThreadSymbols::resume_thread);
+    LinkerTemplate::Function(linker, ns, "killThread", BoraThreadSymbols::kill_thread);
+    LinkerTemplate::Function(linker, ns, "detachThread", BoraThreadSymbols::detach_thread);
+    LinkerTemplate::Function(linker, ns, "setThreadName", BoraThreadSymbols::set_thread_name);
+    LinkerTemplate::Function(linker, ns, "getThreadName", BoraThreadSymbols::get_thread_name);
+    LinkerTemplate::Function(linker, ns, "getThreadId", BoraThreadSymbols::get_thread_id);
+    LinkerTemplate::Function(linker, ns, "sleepFor", BoraThreadSymbols::thread_sleep_for);
+    LinkerTemplate::Function(linker, ns, "sleepUntil", BoraThreadSymbols::thread_sleep_until);
+}
 
 // This is executed every WASM instruction tick for all threads.
 static wasmtime_error_t* epoch_callback(
@@ -109,8 +125,8 @@ int BoraThreadSymbols::create_thread(const WasmRuntimeModule* module, const Wasm
     sUniquePointer<BoraModuleThread> BoraModuleThread = std::make_unique<struct BoraModuleThread>(id, module, thread);
     wasmtime_store_epoch_deadline_callback(store, epoch_callback, &BoraModuleThread->interrupt_state, nullptr);
     wasmtime_context_set_epoch_deadline(thread->context, 1);
-    auto moduleRef = BoraModuleThread.get();
     {
+        auto moduleRef = BoraModuleThread.get();
         std::lock_guard<std::mutex> lock(mutex);
         threads[id_counter] = std::move(BoraModuleThread);
         threads[id_counter]->thread = std::thread([module, func_ptr, argData, argSize, id, thread, store, moduleRef, dependencyInstances, stackOffset]()
@@ -137,23 +153,27 @@ int BoraThreadSymbols::create_thread(const WasmRuntimeModule* module, const Wasm
 
 int BoraThreadSymbols::join_thread(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller,  int thread_id) {
     std::thread t;
+    sUnorderedMap<int, sUniquePointer<BoraModuleThread>>::iterator it;
     {
         std::lock_guard<std::mutex> lock(mutex);
-        auto it = threads.find(thread_id);
+        it = threads.find(thread_id);
         if (it == threads.end()) return -1; // Thread not found or already joined
-
-        if (it->second->state == BoraThreadState::Interrupted)
-        {
-
-        }
-
-        t = std::move(it->second->thread);
-        if (t.joinable()) { // fix to prevent heap use after free because it gets erased.
-            t.join();
-        }
-        threads.erase(it);
     }
 
+    if (it->second->state == BoraThreadState::Interrupted)
+    {
+
+    }
+
+    t = std::move(it->second->thread);
+    if (t.joinable()) { // fix to prevent heap use after free because it gets erased.
+        t.join();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        threads.erase(it);
+    }
 
     return 0; // Success
 }

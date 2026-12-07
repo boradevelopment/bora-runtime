@@ -9,7 +9,7 @@
 #pragma once
 #include <utility>
 
-#include "IMappedMemory.h"
+#include "memory/IMappedMemory.h"
 #include "wasmtime.hh"
 #include "WasmRegistry.h"
 

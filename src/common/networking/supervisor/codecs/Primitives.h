@@ -9,6 +9,170 @@
 
 namespace SupervisorCodecs {
 
+    template <typename K, typename V>
+        requires std::derived_from<K, ISupervisorCodec> &&
+                 std::derived_from<V, ISupervisorCodec> &&
+                 std::default_initializable<K> &&
+                 std::default_initializable<V>
+    class Map : public ISupervisorCodec
+    {
+    public:
+        using KeyType = K;
+        using ValueType = V;
+        using ContainerType = std::map<K, V>;
+
+        ContainerType payload;
+
+        Map() = default;
+        explicit Map(ContainerType items) : payload(std::move(items)) {}
+        explicit Map(DeserializeCursor& cursor)
+        {
+            deserialize(cursor);
+        }
+
+        ContainerType* operator->() noexcept { return &payload; }
+        const ContainerType* operator->() const noexcept { return &payload; }
+
+        ContainerType& operator*() noexcept { return payload; }
+        const ContainerType& operator*() const noexcept { return payload; }
+
+        operator ContainerType&() noexcept { return payload; }
+        operator const ContainerType&() const noexcept { return payload; }
+
+        [[nodiscard]] size_t size() const noexcept { return payload.size(); }
+        [[nodiscard]] bool empty() const noexcept { return payload.empty(); }
+
+    protected:
+        bool serializeFunc(vec8& buffer) const override
+        {
+            const u64 count = static_cast<uint64_t>(payload.size());
+            VectorWriter writer(buffer);
+            writer.write(count);
+
+            for (const auto& [key, value] : payload)
+            {
+                if (!key.serialize(buffer) || !value.serialize(buffer))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool deserializeFunc(DeserializeCursor& cursor) override
+        {
+            payload.clear();
+
+            CursorReader reader(cursor);
+            uint64_t count = 0;
+            if (!reader.read(count))
+            {
+                return false;
+            }
+
+            // Each key + value pair needs at least 2 bytes on the wire
+            if (count > cursor.remaining() / 2)
+            {
+                return false;
+            }
+
+            for (uint64_t i = 0; i < count; ++i)
+            {
+                K key;
+                V value;
+                if (!key.deserialize(cursor) || !value.deserialize(cursor))
+                {
+                    payload.clear();
+                    return false;
+                }
+
+                payload.insert_or_assign(std::move(key), std::move(value));
+            }
+
+            return true;
+        }
+    };
+
+    template <typename T>
+    requires std::derived_from<T, ISupervisorCodec> && std::default_initializable<T>
+    class Vector : public ISupervisorCodec
+    {
+    public:
+        using ElementType = T;
+        using ContainerType = sVec<ElementType>;
+
+        ContainerType payload;
+
+        Vector() = default;
+        explicit Vector(ContainerType items) : payload(std::move(items)) {}
+        explicit Vector(DeserializeCursor& cursor)
+        {
+            deserialize(cursor);
+        }
+
+        ContainerType* operator->() noexcept { return &payload; }
+        const ContainerType* operator->() const noexcept { return &payload; }
+
+        ContainerType& operator*() noexcept { return payload; }
+        const ContainerType& operator*() const noexcept { return payload; }
+
+        operator ContainerType&() noexcept { return payload; }
+        operator const ContainerType&() const noexcept { return payload; }
+
+        [[nodiscard]] size_t size() const noexcept { return payload.size(); }
+        [[nodiscard]] bool empty() const noexcept { return payload.empty(); }
+
+    protected:
+        bool serializeFunc(vec8& buffer) const override
+        {
+            const u64 count = static_cast<u64>(payload.size());
+            VectorWriter writer(buffer);
+            writer.write(count);
+
+            for (const T& item : payload)
+            {
+                if (!item.serialize(buffer))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        bool deserializeFunc(DeserializeCursor& cursor) override
+        {
+            payload.clear();
+
+            CursorReader reader(cursor);
+            uint64_t count = 0;
+            if (!reader.read(count))
+            {
+                return false;
+            }
+
+            // Guard against bogus counts exceeding remaining bytes or available memory
+            if (count > cursor.remaining())
+            {
+                return false;
+            }
+
+            payload.reserve(static_cast<size_t>(count));
+            for (uint64_t i = 0; i < count; ++i)
+            {
+                T element;
+                if (!element.deserialize(cursor))
+                {
+                    payload.clear();
+                    return false;
+                }
+                payload.push_back(std::move(element));
+            }
+
+            return true;
+        }
+    };
+
     class String : public ISupervisorCodec
     {
     public:
@@ -16,9 +180,9 @@ namespace SupervisorCodecs {
 
         String() = default;
         String(sString payload) : payload(std::move(payload)) {}
-        String(std::span<const u8> buffer, size_t offset = 0)
+        String(DeserializeCursor& cursor)
         {
-            deserialize(buffer, offset);
+            deserialize(cursor);
         }
 
         sString* operator->() { return &payload; }
@@ -34,11 +198,10 @@ namespace SupervisorCodecs {
         // Serializes the class
         bool serializeFunc(vec8& buffer) const override
         {
-            size_t payloadLen = payload.size();
-            size_t totalSize = sizeof(payloadLen) + payloadLen;
+            u64 payloadLen = payload.size();
             VectorWriter writer(buffer);
+            writer.write(payloadLen);
             if (payloadLen > 0) {
-                writer.write(payloadLen);
                 writer.writeBytes(payload.data(), payloadLen);
             }
 
@@ -46,22 +209,21 @@ namespace SupervisorCodecs {
         }
 
         // Deserializes bytes back into its own fields
-        bool deserializeFunc(std::span<const u8> buffer, size_t offset) override
+        bool deserializeFunc(DeserializeCursor& cursor) override
         {
-            // Use a reader starting from the given offset
-            BufferReader reader(buffer.subspan(offset));
-            size_t payloadLen = 0;
+            CursorReader reader(cursor);
+            u64 payloadLen = 0;
             if (!reader.read(payloadLen)) return false;
-            if (reader.remaining() < payloadLen) {
+            if (cursor.remaining() < payloadLen) {
                 return false; // Truncated buffer
             }
+
             payload.resize(payloadLen);
             if (payloadLen > 0) {
                 if (!reader.readBytes(payload.data(), payloadLen)) {
                     return false;
                 }
             }
-
             return true;
         }
     };

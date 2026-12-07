@@ -12,46 +12,6 @@
 Data* pData = nullptr;
 Data* vData = nullptr;
 
-//bnUserWindow::bnUserWindow(bnUserWindowConfig data) : configuration(data)
-//{
-//    if (!configuration.titleBarConfig) {
-//        configuration.titleBarConfig = new bnWindowTitlebarConfig();
-//    }
-//
-//    titleBar = std::make_unique<bnWindowTitlebar>(*this, *configuration.titleBarConfig);
-//    const wchar_t* window_class_name = data.id.c_str();
-//    WNDCLASSEXW window_class = { 0 };
-//    window_class.cbSize = sizeof(window_class);
-//    window_class.lpszClassName = window_class_name;
-//    window_class.lpfnWndProc = bnUserWindow::winCallStatic;
-//    window_class.style = CS_HREDRAW | CS_VREDRAW;
-//    RegisterClassExW(&window_class);
-//
-//    CreateWindowExW(
-//        WS_EX_APPWINDOW,
-//        window_class_name,
-//        data.title.c_str(),
-//        WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX | WS_MINIMIZEBOX,
-//        CW_USEDEFAULT,
-//        CW_USEDEFAULT,
-//        800,
-//        600,
-//        0,
-//        0,
-//        configuration.hInstance ? configuration.hInstance : 0,
-//        this
-//    );
-//
-//  
-//}
-//
-//bnUserWindow::~bnUserWindow()
-//{
-//
-//    FinishUpRenderThread();
-//    delete graphics;
-//}
-
 void bnUserWindow::run()
 {
     if (!running) return;
@@ -97,13 +57,14 @@ void bnUserWindow::init()
         if (!InitGraphicsSystem()) return;
     }
 
-    defaultGUIRenderer = guiManager->createGPURenderer();
+    defaultGUIRenderer.Resolve(guiManager->createGPURenderer(), false);
+
     // if (!defaultGUIRenderer.Exists()) defaultGUIRenderer = guiManager->createCPURenderer();
 
     StartUserThread();
     WindowRect clientRect = windowUtilities::getWindowRect(handle);
     titleBar = std::make_unique<bnWindowTitlebar>(*this, *configuration->titleBarConfig);
-    ResizeSwapChain(clientRect.right, clientRect.bottom);
+    ResizeSwapChain(width, height);
 }
 
 
@@ -200,9 +161,17 @@ WindowCallbackCodes bnUserWindow::windowCallback(WindowEvent* event)
         titleBar->OnNCMouseMove();
         return WindowCallbackCodes::DEFAULT;
     }
+    case WindowEventType::MouseLeave:
+    {
+        defaultGUIRenderer->onMouseLeave();
+        titleBar->OnNCMouseLeave();
+        return WindowCallbackCodes::DEFAULT;
+    }
     case WindowEventType::MouseMove: {
         int x = event->x;
         int y = event->y;
+
+        defaultGUIRenderer->onMouseMove({static_cast<float>(x), static_cast<float>(y)});
 
         currentInputState.mouseOffset.x = x;
         currentInputState.mouseOffset.y = y;
@@ -213,6 +182,8 @@ WindowCallbackCodes bnUserWindow::windowCallback(WindowEvent* event)
     }
     case WindowEventType::MouseButtonDown: {
         windowUtilities::SetMoveResize(handle, event);
+        defaultGUIRenderer->onMouseClick({static_cast<float>(event->x), static_cast<float>(event->y)}, event->button);
+
         if (event->button == 0) {
             i64 hit = event->wordParameter;
 
@@ -238,6 +209,8 @@ WindowCallbackCodes bnUserWindow::windowCallback(WindowEvent* event)
         return WindowCallbackCodes::OKAY;
     }
         case WindowEventType::MouseButtonUp: {
+        titleBar->OnMouseUp();
+        defaultGUIRenderer->onMouseRelease({static_cast<float>(event->x), static_cast<float>(event->y)}, event->button);
         if (event->button == 0) {
         if (event->wordParameter != (i64)HitTestResult::Caption) {
             if (frozenProcess) {
@@ -284,10 +257,10 @@ WindowCallbackCodes bnUserWindow::windowCallback(WindowEvent* event)
         if (event->button == 1) {
             titleBar->OnNCMouseButtonUp();
             return WindowCallbackCodes::DEFAULT;
-        } else if (event->button == 1) {
-            if (event->wordParameter == (i64)HitTestResult::Caption) {
+        } else if (event->button == 3) {
+            // if (event->wordParameter == (i64)HitTestResult::Caption) {
                 titleBar->OnNCRMouseButtonUp(event->longParameter);
-            }
+            // }
             return WindowCallbackCodes::DEFAULT;
         }
     }
@@ -344,8 +317,11 @@ WindowCallbackCodes bnUserWindow::windowCallback(WindowEvent* event)
             uint newHeight = event->height;
 
             if (rootDevice) {
+                defaultGUIRenderer->OnResize();
                 ResizeSwapChain(newWidth, newHeight);
                 UpdateViewports(newWidth, newHeight);
+                this->width = newWidth;
+                this->height = newHeight;
                 updateAll = true;
                 if (choice == VULKAN) {
                     gEngineExpl->WaitForNewFrame();
@@ -435,9 +411,20 @@ void bnUserWindow::shutdown(bool perm)
         userGraphics->Submit();
         running = false;
     }
+
+    if (graphics) {
+        delete graphics;
+        graphics = nullptr;
+    }
+    if (userGraphics) {
+        delete userGraphics;
+        userGraphics = nullptr;
+    }
+
     //   } else running = false;
 
     defaultGUIRenderer.Release();
+
     // titleBar->ReleaseRenderVars(rootDevice);
     if (pipeline) {
         auto adv = graphics->makeAdvanced();
@@ -497,13 +484,13 @@ void bnUserWindow::shutdown(bool perm)
     rast.Reset();
     if (depth) depth->Release();
     depth.Reset();
+    defaultGUIRenderer->finalizeResources();
+    guiManager->shutdownContext();
     GPUContextManager::shutdownGaneshContextForWindow(this);
     if (rootDevice) rootDevice->Shutdown();
     if (iTitleBar || iMain) {
-        iTitleBar->Release();
-        iMain->Release();
-        iMain = nullptr;
-        iTitleBar = nullptr;
+        iMain.Release();
+        iTitleBar.Release();
     }
 
     frozenProcess = false;
@@ -780,8 +767,8 @@ inline void bnUserWindow::RenderFrame() {
 
     // Get the full window size
     WindowRect clientRect = windowUtilities::getWindowRect(handle);
-    int width = clientRect.GetWidth();
-    int height = clientRect.GetHeight();
+    int width = this->width;
+    int height = this->height;
 
     WindowPoint p = windowUtilities::getCursorPositionFromScreenSpace(handle);
     bool inside = isPointInNonClientArea(p);
@@ -791,7 +778,7 @@ inline void bnUserWindow::RenderFrame() {
     auto list = advanced->GetCommandList();
     // list->BindViewPort(&iTitleBar);
     // list->BindScissor(&iTitleBar);
-    UpdateTitleBar();
+
     // titleBar->RenderFrame(graphics, advanced, list, &inputLayout, &samplerState, &blending, &rast, &depth, &copyTexturePool, &vertexShader, &pixelShader, &iTitleBar, &dPool, &dSetLayout);
     if (hasRecentlySwitched) {
         updateAll = false;
@@ -982,7 +969,22 @@ inline void bnUserWindow::RenderFrame() {
         updateCv.notify_one();
     }
 
+
+    WindowRect title_bar_rect = titleBar->win32_titlebar_rect();
+    float titleBarHeight = title_bar_rect.GetHeight();
+    const float contentHeight = std::max(0.0f, static_cast<float>(height) - titleBarHeight);
+    UXRect rect = UXRect::FromXYWH(0, titleBarHeight, width, contentHeight);
+
+    auto surface = defaultGUIRenderer->createFrameSurface(rect);
+    auto canvas = surface->GetCanvas();
+    if (!canvas) return;
+    canvas->Clear({1,1,1,1});
+
+
     rootDevice->EndFrame();
+    UpdateTitleBar();
+    defaultGUIRenderer->updateElements(gDeltaTimes[handle]);
+    defaultGUIRenderer->renderElements();
     defaultGUIRenderer->endframe();
     rootDevice->Present();
 
@@ -991,12 +993,6 @@ inline void bnUserWindow::RenderFrame() {
 }
 
 
-
-
-//void bnUserWindow::FinishUpRenderThread()
-//{
-// 
-//}
 
 void bnUserWindow::UpdateTitleBar()
 {

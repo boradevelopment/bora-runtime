@@ -108,6 +108,10 @@ public:
     static WindowRect getWindowRect(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromWindowSpace(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromScreenSpace(ConstSysHandle handle);
+
+    static void setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position);
+    static void setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position);
+
     static u8 getDPIOfWindow(ConstSysHandle handle);
     static long getScreenWidth(ConstSysHandle handle);
     static long getScreenHeight(ConstSysHandle handle);

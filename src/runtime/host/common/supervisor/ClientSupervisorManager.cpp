@@ -219,11 +219,11 @@ void ClientSupervisorManager::writeLoop()
                 u32 bufferSize = serializedBuffer.size();
                 bool sentOk = socket_->send(&bufferSize, sizeof(u32));
                 if (!sentOk) {
-                    LOG_WARN(logger) << "Failed to send message to server";
+                    LOG_WARN(logger) << "Failed to send message to supervisor";
                 }
                 sentOk = socket_->send(serializedBuffer.data(), serializedBuffer.size());
                 if (!sentOk) {
-                    LOG_WARN(logger) << "Failed to send message to server";
+                    LOG_WARN(logger) << "Failed to send message to supervisor";
                 }
             }
 

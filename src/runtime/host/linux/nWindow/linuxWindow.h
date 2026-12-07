@@ -49,9 +49,16 @@ public:
     static WindowRect getWindowRect(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromWindowSpace(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromScreenSpace(ConstSysHandle handle);
+
+    static void setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position);
+    static void setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position);
+
+    static bool confineCursor(SysHandle handle, const WindowRect& bounds, ConfinedCursor& cCursor, const WindowCursor& cursor = {});
+    static void unconfineCursor(SysHandle handle, ConfinedCursor& cCursor);
+
     static u8 getDPIOfWindow(ConstSysHandle handle);
-    static long getScreenWidth(ConstSysHandle handle);
-    static long getScreenHeight(ConstSysHandle handle);
+    static long getScreenWidth(SysHandle handle);
+    static long getScreenHeight(SysHandle handle);
 
     static void setTitle(ConstSysHandle handle, const wchar_t* c_str);
     static void setCursor(SysHandle handle, const WindowCursor& cursor);
@@ -64,6 +71,8 @@ public:
     static void SetMoveResize(SysHandle handle, WindowEvent* event);
     static void setLPMMI(ConstSysHandle handle, const WindowMinMaxInfo& info);
     static void resizeWindow(ConstSysHandle handle, long width, long height);
+    static void moveWindow(SysHandle handle, const WindowRect& rect);
+
 
  // Conversions
     // static WindowPoint convertFromWin32Point(const POINT point);

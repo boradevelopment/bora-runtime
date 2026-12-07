@@ -5,7 +5,7 @@
  * Purpose: ?
 */
 #pragma once
-#include "IMappedMemory.h"
+#include "memory/IMappedMemory.h"
 
 class MappedMemoryFactory
 {

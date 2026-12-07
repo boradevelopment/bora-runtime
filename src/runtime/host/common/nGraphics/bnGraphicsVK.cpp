@@ -118,6 +118,12 @@ bnGraphicsVK::bnGraphicsVK(SysHandle& handle, IGraphicsDeviceConfig& config) : c
 }
 
 #pragma optimize("", off)
+
+Extent2D bnGraphicsVK::GetSurfaceExtent()
+{
+    return {.width = surfaceCapabilities.currentExtent.width, .height = surfaceCapabilities.currentExtent.height};
+}
+
 bool bnGraphicsVK::Init()
 {
     // fpCmdBeginDebugUtilsLabelEXT = (PFN_vkCmdBeginDebugUtilsLabelEXT)vkGetDeviceProcAddr(device, "vkCmdBeginDebugUtilsLabelEXT");
@@ -647,15 +653,15 @@ void bnGraphicsVK::EndFrame()
     }
     pDraws.clear();
 
-    if (swapChainImages[imageIndex].explicitLayout != ImageLayout::Present)
-    {
-        TransitionImageLayout(
-            commandBuffer[imageIndex].deviceC,
-            swapChainImages[imageIndex].image,
-            swapchainImageFormat,
-        ToVkImageLayout(swapChainImages[imageIndex].explicitLayout), VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
-        );
-    }
+    // if (swapChainImages[imageIndex].explicitLayout != ImageLayout::Present)
+    // {
+    //     TransitionImageLayout(
+    //         commandBuffer[imageIndex].deviceC,
+    //         swapChainImages[imageIndex].image,
+    //         swapchainImageFormat,
+    //     ToVkImageLayout(swapChainImages[imageIndex].explicitLayout), VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+    //     );
+    // }
 
     vkEndCommandBuffer(commandBuffer[imageIndex]);
 
@@ -718,6 +724,10 @@ void bnGraphicsVK::Resize(long changedWidth, long changedHeight)
 {
     if (changedWidth == this->width && changedHeight == this->height) return;
 
+    Extent2D extent = GetSurfaceExtent(); // Limit the width/height to the surface so we don't break it.
+    changedWidth  = std::min(changedWidth,  static_cast<long>(extent.width));
+    changedHeight = std::min(changedHeight, static_cast<long>(extent.height));
+
     this->width = changedWidth;
     this->height = changedHeight;
     vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
@@ -747,7 +757,6 @@ void bnGraphicsVK::Resize(long changedWidth, long changedHeight)
         msaaSWPCHTarget->Release();
         delete msaaSWPCHTarget;
     }
-
 
     if (depthTexture) {
         depthTexture->Release();
@@ -841,22 +850,12 @@ void bnGraphicsVK::Shutdown()
          seph = VK_NULL_HANDLE;
     }
 
+    for (auto& list : commandLists) {
+        list->Release();
+    }
+
     ClearPendingReleases();
-
-    // 2. Destroy framebuffers
-    for (auto fb : swapChainFrameBuffers) {
-        if (fb != VK_NULL_HANDLE)
-            vkDestroyFramebuffer(device, fb, nullptr);
-    }
-    swapChainFrameBuffers.clear();
-    for (const auto& view : swapChainImages) {
-        vkDestroyImageView(device, view.imageView, nullptr);
-    }
-
-    if (currentSwapChainImage) {
-        vkDestroyImageView(device, currentSwapChainImage->imageView, nullptr);
-        delete currentSwapChainImage;
-    }
+    commandLists.clear();
 
     // 4. Destroy depth image, view, and free memory
     if (depthImageView != VK_NULL_HANDLE)
@@ -886,17 +885,16 @@ void bnGraphicsVK::Shutdown()
     if (depthTexture) {
         depthTexture->Release();
         delete depthTexture;
+        depthTexture = nullptr;
     }
 
     if (depthStencil) {
         vkDestroyImageView(device, dynamic_cast<DepthStencilVK*>(depthStencil)->depthView, nullptr);
         delete depthStencil;
+        depthStencil = nullptr;
     }
 
-    for (auto& list : commandLists) {
-        delete list;
-    }
-    
+
     commandBuffer.clear();
 
     // Destroy descriptor pool
@@ -921,7 +919,29 @@ void bnGraphicsVK::Shutdown()
         vkDestroyRenderPass(device, swpchTarget->renderPass, nullptr);
         swpchTarget->Release();
         delete swpchTarget;
+        swpchTarget = nullptr;
     }
+
+    if (msaaSWPCHTarget) {
+        delete msaaSWPCHTarget;
+        msaaSWPCHTarget = nullptr;
+    }
+
+    // 2. Destroy framebuffers
+    for (auto fb : swapChainFrameBuffers) {
+        if (fb != VK_NULL_HANDLE)
+            vkDestroyFramebuffer(device, fb, nullptr);
+    }
+    swapChainFrameBuffers.clear();
+    for (const auto& view : swapChainImages) {
+        vkDestroyImageView(device, view.imageView, nullptr);
+    }
+    swapChainImages.clear();
+
+    if (currentSwapChainImage) {
+        currentSwapChainImage = nullptr;
+    }
+
 
     // 10. Finally destroy the Vulkan device
     if (device != VK_NULL_HANDLE) {
@@ -1735,8 +1755,6 @@ void bnGraphicsVK::ClearPendingReleases()
     for (auto& bufPtr : shaderRelease) {
         if (bufPtr) {
             bufPtr->Release();
-            auto shader = dynamic_cast<ShaderVK*>(bufPtr.get());
-            delete shader;
         }
     }
     shaderRelease.clear();
@@ -1772,6 +1790,7 @@ void bnGraphicsVK::ClearPendingReleases()
             if (it != pDraws.end()) {
                 continue;
             }
+
             delete cmdBuffer;
             auto iteration = std::ranges::find(commandLists, cmdBuffer);
             if (iteration != commandLists.end()) {
@@ -1827,16 +1846,17 @@ void bnGraphicsVK::ClearPendingReleases()
 
     samplerRelease.clear();
 
-    // unsafe
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdelete-incomplete"
+    // unsafe, we are assuming the void is actual heap object in memory.
     for (auto voids : pendVoids) {
         if (voids) {
             delete voids;
             voids = nullptr;
         }
     }
-
     pendVoids.clear();
-
+#pragma GCC diagnostic pop
 }
 
 void bnGraphicsVK::WaitTillImFree()
@@ -1913,71 +1933,74 @@ void bnGraphicsVK::CreateSwapChain()
         }
     }
 
-    // Swapchain extent (size)
-    VkExtent2D extent;
-    if (surfaceCapabilities.currentExtent.width != UINT32_MAX) {
-        extent = surfaceCapabilities.currentExtent;
-    } else {
-        width = std::clamp((u32)width, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.maxImageExtent.width);
-        height = std::clamp((u32)height, surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.height);
-        extent.width = width;
-        extent.height = height;
-    }
+        // Swapchain extent (size)
+        VkExtent2D extent;
+        if (surfaceCapabilities.currentExtent.width != UINT32_MAX) {
+            extent = surfaceCapabilities.currentExtent;
+        } else {
+            width = std::clamp((u32)width, surfaceCapabilities.minImageExtent.width, surfaceCapabilities.maxImageExtent.width);
+            height = std::clamp((u32)height, surfaceCapabilities.minImageExtent.height, surfaceCapabilities.maxImageExtent.height);
+            extent.width = width;
+            extent.height = height;
+        }
+        //     extent.width = width;
+        //     extent.height = height;
 
-    u32 imageCount = config.framesInFlight;
-    //if (config.framesInFlight > 0 && imageCount < config.framesInFlight) {
-    //    // ensure enough images for in-flight frames
-    //}
-    
-    
-    if (surfaceCapabilities.minImageCount > imageCount) {
-        imageCount = surfaceCapabilities.minImageCount;
-    }
+        u32 imageCount = config.framesInFlight;
+        //if (config.framesInFlight > 0 && imageCount < config.framesInFlight) {
+        //    // ensure enough images for in-flight frames
+        //}
 
-    VkSwapchainCreateInfoKHR swapchainInfo{};
-    swapchainInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    swapchainInfo.surface = surface;
-    swapchainInfo.minImageCount = imageCount;
-    swapchainInfo.imageFormat = surfaceFormat.format;
-    swapchainInfo.imageColorSpace = surfaceFormat.colorSpace;
-    swapchainInfo.imageExtent = extent;
-    swapchainInfo.imageArrayLayers = 1;
-    swapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 
-    // Queue family handling
-    familyIndices = FindQueueFamilies(physicalDevice, surface);
-    uint32_t queueFamilyIndices[] = { familyIndices.graphicsFamily, familyIndices.presentFamily };
-    vkGetDeviceQueue(device, familyIndices.presentFamily, 0, &presentQueue);
-    if (familyIndices.graphicsFamily != familyIndices.presentFamily) {
-        swapchainInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
-        swapchainInfo.queueFamilyIndexCount = 2;
-        swapchainInfo.pQueueFamilyIndices = queueFamilyIndices;
-    }
-    else {
-        swapchainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    }
+        if (surfaceCapabilities.minImageCount > imageCount) {
+            imageCount = surfaceCapabilities.minImageCount;
+        }
 
-    swapchainInfo.preTransform = surfaceCapabilities.currentTransform;
-    swapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    swapchainInfo.presentMode = presentMode;
-    swapchainInfo.clipped = VK_TRUE;
-    auto oldSwapChain = swapChain;
-    swapchainInfo.oldSwapchain = oldSwapChain; // use previous swapchain when recreating
+        VkSwapchainCreateInfoKHR swapchainInfo{};
+        swapchainInfo.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+        swapchainInfo.surface = surface;
+        swapchainInfo.minImageCount = imageCount;
+        swapchainInfo.imageFormat = surfaceFormat.format;
+        swapchainInfo.imageColorSpace = surfaceFormat.colorSpace;
+        swapchainInfo.imageExtent = extent;
+        swapchainInfo.imageArrayLayers = 1;
+        swapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
 
-    if (vkCreateSwapchainKHR(device, &swapchainInfo, nullptr, &swapChain) != VK_SUCCESS) {
-        return;
-    }
+        // Queue family handling
+        familyIndices = FindQueueFamilies(physicalDevice, surface);
+        uint32_t queueFamilyIndices[] = { familyIndices.graphicsFamily, familyIndices.presentFamily };
+        vkGetDeviceQueue(device, familyIndices.presentFamily, 0, &presentQueue);
+        if (familyIndices.graphicsFamily != familyIndices.presentFamily) {
+            swapchainInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+            swapchainInfo.queueFamilyIndexCount = 2;
+            swapchainInfo.pQueueFamilyIndices = queueFamilyIndices;
+        }
+        else {
+            swapchainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        }
 
-    if (oldSwapChain) {
-        vkDestroySwapchainKHR(device, oldSwapChain, nullptr);
-    }
+        swapchainInfo.preTransform = surfaceCapabilities.currentTransform;
+        swapchainInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        swapchainInfo.presentMode = presentMode;
+        swapchainInfo.clipped = VK_TRUE;
+        auto oldSwapChain = swapChain;
+        swapchainInfo.oldSwapchain = oldSwapChain; // use previous swapchain when recreating
+
+        if (vkCreateSwapchainKHR(device, &swapchainInfo, nullptr, &swapChain) != VK_SUCCESS) {
+            return;
+        }
+
+        if (oldSwapChain) {
+            vkDestroySwapchainKHR(device, oldSwapChain, nullptr);
+        }
     uint32_t actualImageCount = 0;
     vkGetSwapchainImagesKHR(device, swapChain, &actualImageCount, nullptr);
     swapChainImages.resize(actualImageCount);
     std::vector<VkImage> rawImages(imageCount);
     vkGetSwapchainImagesKHR(device, swapChain, &imageCount, rawImages.data());
     swapchainImageFormat = surfaceFormat.format;
-    swapChainExtent = extent;
+    swapChainExtent.width = width;
+    swapChainExtent.height = height;
 
     for (size_t i = 0; i < swapChainImages.size(); ++i) {
         swapChainImages[i].image = rawImages[i];
@@ -2108,7 +2131,6 @@ void bnGraphicsVK::CreateRenderPass()
         vkDestroyRenderPass(device, swpchTarget->renderPass, nullptr);
     }
 
-
     TextureDesc depthFormat{};
     depthFormat.width = width;
     depthFormat.height = height;
@@ -2117,10 +2139,9 @@ void bnGraphicsVK::CreateRenderPass()
     depthTexture = CreateTexture(depthFormat, nullptr);
     depthStencil = CreateDepthStencil(depthTexture);
 
-    if (currentSwapChainImage) {
-            vkDestroyImageView(device, currentSwapChainImage->imageView, nullptr);
-            delete currentSwapChainImage; 
-    }
+    // if (currentSwapChainImage) {
+    //     vkDestroyImageView(device, currentSwapChainImage->imageView, nullptr);
+    // }
 
     currentSwapChainImage = dynamic_cast<TextureVK*>(GetSwapchainImage());
 
@@ -2149,7 +2170,6 @@ void bnGraphicsVK::CreateRenderPass()
         }));
 
     }
-
 
     if (oldTarget) {
         oldTarget->depth = swpchTarget->depth;
@@ -2511,6 +2531,7 @@ void CommandBufferVK::PipelineBarrierBatched(ITexture *image, ImageLayout newLay
     ImageAccessLayout srcAccessMask, ImageAccessLayout dstAccessMask) {
     auto vkTexture = dynamic_cast<TextureVK*>(image);
     if (!vkTexture) return;
+    if (newLayout == image->explicitLayout) return; // it is the same.
 
     auto barrier = BarrierCreator(image, newLayout, srcAccessMask, dstAccessMask);
     pendingBarriers.push_back(barrier);
@@ -2543,6 +2564,8 @@ void CommandBufferVK::PipelineBarrier(ITexture *image, ImageLayout newLayout,
 
     auto vkTexture = dynamic_cast<TextureVK*>(image);
     if (!vkTexture) return;
+
+    if (newLayout == image->explicitLayout) return; // it is the same.
 
     VkImageMemoryBarrier barrier = BarrierCreator(image, newLayout, srcAccessMask, dstAccessMask);
     VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;

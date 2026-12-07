@@ -7,16 +7,24 @@
 #include <string.h>
 #include "wasmtime.hh"
 #include "guest/wasm/WasmModuleLoader.h"
-#include "guest/bora/Commands.h"
-#include "guest/stl/thread.h"
+#include "guest/imports/bora/Commands.h"
+#include "guest/imports/stl/thread.h"
 #include "logging/LogManager.h"
 #include "host/common/nWindow/bnMessageBox.h"
 #include "host/common/nWindow/bnUserWindow.h"
 #include "tools/AppParam.h"
 #include "tools/CPUInfo.h"
 #include "guest/wasm/WasmGlobal.h"
+#include "guest/wasm/WasmtimeInitalizer.h"
+#include "networking/supervisor/codecs/ClientInitalization.h"
+#include "networking/supervisor/hooks/SupervisorHookRegister.h"
 #include "nNetworking/DomainSocketFactory.h"
 #include "nNetworking/IDomainSocket.h"
+#include "process/ProcessFactory.h"
+#include "terminal/TerminalFactory.h"
+
+REGISTER_PARAM(authorized)
+REGISTER_PARAM(noseperateterminal)
 
 #if __linux__
 #include <dlfcn.h>
@@ -100,8 +108,6 @@ if (msg == ON_UPDATE){
 
 bnWindow* win;
 // ULONG_PTR gdiplusToken;
-
-
 int
 runtime_main(int argc, char *argv[]){
     auto rootLogger = LogManager::instance().getLogger("root");
@@ -156,10 +162,9 @@ runtime_main(int argc, char *argv[]){
 
     // If we want to output all logs to a file, we add the FileAppender to the root instance to the filepath the user wants.
     // Other children can use the same AppParam style check to create unique log files.
-    char *wasm_file = argv[1];
-    if (wasm_file == nullptr)
+    auto wasm_file = AppParam::get("");
+    if (wasm_file.empty())
     {
-        // open settings but will just say nothing for now.
         printf("Provide a bora application\n");
         return 0;
     }
@@ -168,103 +173,88 @@ runtime_main(int argc, char *argv[]){
     // { // todo: get string, convert to a fs path and add root to fileAppender!!!
     //     rootLogger->addAppender(std::make_shared<FileAppender>("./main_log.log"));
     // }
-
-
-
-    wasm_config_t *config = wasm_config_new();
-    if (!config) {
-        fprintf(stderr, "Failed to create Wasmtime configuration.\n");
-        return -1;
-    }
-
-    wasmtime_config_cranelift_opt_level_set(config, WASMTIME_OPT_LEVEL_SPEED);
-    wasmtime_config_wasm_simd_set(config, true);
-    wasmtime_config_wasm_memory64_set(config, true);
-    wasmtime_config_wasm_threads_set(config, true);
-    wasmtime_config_shared_memory_set(config, true);
-    wasmtime_config_async_stack_size_set(config, 1 * 1024 * 1024);
-    wasmtime_config_max_wasm_stack_set(config, 1 * 1024 * 1024);
-    wasmtime_config_epoch_interruption_set(config, true);
-    wasmtime_config_wasm_component_model_async_set(config, true);
-    // wasmtime_config_memory_reservation_set(config, 16ULL * 1024 * 1024 * 1024);
-    wasm_engine_t *engine = nullptr;
-    WasmGlobal linker;
-    if (AppParam::has("debug"))
+    if (!AppParam::has("authorized"))
     {
-        wasmtime_config_guest_debug_set(config, true);
-        wasmtime_config_cranelift_opt_level_set(config, WASMTIME_OPT_LEVEL_NONE);
-        wasmtime_config_debug_info_set(config, true);
-        wasmtime_config_native_unwind_info_set(config, true);
-        linker.enableDebugging(config, "127.0.0.1:12345");
-        engine = linker.getEngine();
-    } else
-    {
-        engine = wasm_engine_new_with_config(config);
-        if (!engine) {
-            fprintf(stderr, "Failed to initialize Wasmtime engine.\n");
-            return -1;
+        // We will need to tokenize it, good thing we can use AppParam for this
+        // AppParam will need to use functions, one that gets all arguments before a argument and after.
+        // Since the wasm_file will not contain an valid id for an argument but will be a plain text, we will use an empty.
+        int pid_;
+        {
+            WasmGlobal global{};
+            global.supervisor_ = std::make_unique<ClientSupervisorManager>();
+            SupervisorHookRegister::registerClient();
+            global.supervisor_->open();
+            while (!global.supervisor_->isConnected() || !global.fully_connected)
+            {
+                std::this_thread::yield();
+            }
+            SupervisorCodecs::ClientInitalization clientInitInfo;
+            clientInitInfo.executablePath = wasm_file;
+            clientInitInfo.currentWorkingDirectory = fs::current_path();
+            clientInitInfo.appArguments = AppParam::getArgumentsAfterKey("");
+            clientInitInfo.boraArguments = AppParam::getArgumentsBeforeKey("");
+            vec8 buffer;
+            clientInitInfo.serialize(buffer);
+            auto message = global.supervisor_->communicate(CreateClient, buffer.data(), buffer.size());
+            DeserializeCursor cursor(message.payload);
+            SupervisorCodecs::ClientInitalizationReply reply(cursor);
+            if (reply.pid == 0)
+            {
+                return 1;
+            }
+            pid_ = reply.pid;
         }
-    }
-
-    wasmtime_store_t *store = wasmtime_store_new(engine, nullptr, nullptr);
-    if (!store) {
-        fprintf(stderr, "Failed to create Wasmtime store.\n");
-        wasm_engine_delete(engine);
-        return -1;
-    }
-    wasmtime_store_epoch_deadline_callback(store, BoraThreadSymbols::stub_epoch_callback, nullptr, nullptr); // stub
-    wasmtime_context_t *context = wasmtime_store_context(store);
-
-    linker = std::move(WasmGlobal(context, engine, store));
-    if (AppParam::has("debug"))
-    {
-
-        // wasmtime_context_set_epoch_deadline(context, -1);
-        wasmtime_context_epoch_deadline_async_yield_and_update(context, 1);
-    }
-    wasi_config_t *wasi_config = wasi_config_new();
-    wasi_config_inherit_stdout(wasi_config);
-    wasi_config_inherit_stderr(wasi_config);
-    wasi_config_inherit_stdin(wasi_config);
-    wasi_config_preopen_dir(wasi_config, "./", "./", WASMTIME_WASI_DIR_PERMS_READ | WASMTIME_WASI_DIR_PERMS_WRITE, WASMTIME_WASI_FILE_PERMS_READ | WASMTIME_WASI_FILE_PERMS_WRITE);
-    wasmtime_store_limiter(store, INT64_MAX, -1, -1, -1, -1);
-
-    const WasmRuntimeModule* mainModule = WasmModuleLoader::loadModuleByTAZA(&linker, store, context, engine, wasm_file);
-    if (mainModule == nullptr)
-    {
-        linker.destroy();
-        printf("Unable to execute file as it is not a valid BORA application.");
-        wasm_engine_delete(engine);
-        return 1;
-    }
-    wasmtime_error_t *error = wasmtime_context_set_wasi(context, wasi_config);
-    if (error != nullptr) {
-        std::cerr << "Failed to set WASI configuration.\n";
-        linker.destroy();
-        wasmtime_error_delete(error);
-        return -1;
-    }
-    BoraThreadSymbols::CreateEpochThread();
-    HostCommandManager::AddOnUpdateHook([](u64 handle, const HostCommandListRecord& record) {
-        CommandRegistry::ExecuteCommandBuffer(record.instance, record.module, nullptr, (u8*)WasmTools::fromWASM<u8*>(record.instance, record.module, record.wasmPtr), record.size);
-    });
-
-    wasmtime_func_t func;
-    if (!WasmTools::getFunctionInInstance(&mainModule->mainThread, "get_bora_sdk_version", &func)) {
-        printf("Unable to get SDK version function! This is not a proper BORA Universal Assembly");
+#ifdef NDEBUG
+        if (AppParam::has("noseperateterminal"))
+        {
+#endif
+        // Connect to terminal socket and redirect from here.
+        auto terminal = TerminalFactory::connectToTerminal(pid_);
+        if (!terminal) return 1;
+        terminal->waitForCompletion();
+#ifdef NDEBUG
+        }
+#endif
         return 0;
     } else
     {
-        auto versionPointer = WasmTools::RequestExportedMethod<u32*>(&mainModule->mainThread, mainModule, "get_bora_sdk_version");
-        auto version = WasmTools::fromWASM<const char*>(&mainModule->mainThread, mainModule, (u64)versionPointer);
-        LOG_INFO_VERBOSE(LogManager::instance().getLogger("bora"), 1) << "Module is running BORA SDK: " << version;
-    }
+        if (!WasmtimeInitalizer::Init())
+        {
+            return 1;
+        }
+        auto global = WasmGlobal::getInstance();
+        const WasmRuntimeModule* mainModule = WasmModuleLoader::loadModuleByTAZA(global, wasm_file.c_str());
+        if (mainModule == nullptr)
+        {
+            global->destroy();
+            printf("Unable to execute file as it is not a valid BORA application.");
+            wasm_engine_delete(global->getEngine());
+            return 1;
+        }
 
-    int ret = app_instance_main(context, mainModule);
-    if (error) wasmtime_error_delete(error);
-    BoraThreadSymbols::ShutdownAllThreads();
-    linker.destroy(); // dependencies need to be destroyed before mainModule.
-    mainModule->destroy();
-    wasm_engine_delete(engine);
-    return ret;
+        ProcessFactory::self()->changeName(mainModule->appId);
+        BoraThreadSymbols::CreateEpochThread();
+        HostCommandManager::AddOnUpdateHook([](u64 handle, const HostCommandListRecord& record) {
+            CommandRegistry::ExecuteCommandBuffer(record.instance, record.module, nullptr, (u8*)WasmTools::fromWASM<u8*>(record.instance, record.module, record.wasmPtr), record.size);
+        });
+
+        wasmtime_func_t func;
+        if (!WasmTools::getFunctionInInstance(&mainModule->mainThread, "get_bora_sdk_version", &func)) {
+            printf("Unable to get SDK version function! This is not a proper BORA Universal Assembly");
+            return 0;
+        } else
+        {
+            auto versionPointer = WasmTools::RequestExportedMethod<u32*>(&mainModule->mainThread, mainModule, "get_bora_sdk_version");
+            auto version = WasmTools::fromWASM<const char*>(&mainModule->mainThread, mainModule, (u64)versionPointer);
+            LOG_INFO_VERBOSE(LogManager::instance().getLogger("bora"), 1) << "Module is running BORA SDK: " << version;
+        }
+
+        int ret = app_instance_main(global->getContext(), mainModule);
+        BoraThreadSymbols::ShutdownAllThreads();
+        global->destroy(); // dependencies need to be destroyed before mainModule.
+        mainModule->destroy();
+        wasm_engine_delete(global->getEngine());
+        WasmGlobal::getInstance()->terminal->stopSession();
+        return ret;
+    }
 }

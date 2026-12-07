@@ -4,23 +4,30 @@
 #include <cstring>
 #include "guest/wasm/WasmGlobal.h"
 
+wasmtime_error_t* LinkerTemplate::Define(wasmtime_linker_t* linker,  const char* ns,
+    const char* name, wasmtime_extern_t* item, wasmtime_context_t* context_)
+{
+    auto context = context_ ? context_ : WasmGlobal::getInstance()->getContext();
+
+    return wasmtime_linker_define(
+        linker, context, ns, strlen(ns), name, strlen(name), item
+    );
+}
+
 wasmtime_global_t LinkerTemplate::GlobalI64(wasmtime_linker_t* linker, const char* get_namespace, const char* str, int64_t int64,
-                                            bool cond, wasmtime_context_t* contextArg)
+                                            bool mutable_, wasmtime_context_t* context_)
 {
     if (!linker || !get_namespace || !str) {
         return {};
     }
     auto logInstance = LogManager::instance().getLogger("bora.module.linker");
-
-    // 1. Retrieve the active Wasmtime Store/Context required for object creation
-    // (Adjust this line to match how your engine retrieves the active context)
-    wasmtime_context_t* context = contextArg ? contextArg : WasmGlobal::getInstance()->getContext();
+    wasmtime_context_t* context = context_ ? context_ : WasmGlobal::getInstance()->getContext();
     if (!context) {
         return {};
     }
 
     wasm_valtype_t* val_type = wasm_valtype_new(WASM_I64);
-    wasm_mutability_t mutability = cond ? WASM_VAR : WASM_CONST;
+    wasm_mutability_t mutability = mutable_ ? WASM_VAR : WASM_CONST;
     wasm_globaltype_t* global_type = wasm_globaltype_new(val_type, mutability);
 
     wasmtime_val_t init_val;

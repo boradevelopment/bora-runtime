@@ -19,6 +19,17 @@ bnGraphicsOGLCommon::bnGraphicsOGLCommon(SysHandle& handle, IGraphicsDeviceConfi
 
 }
 
+Extent2D bnGraphicsOGLCommon::GetSurfaceExtent()
+{
+    GLint maxViewportDims[2] = { 0, 0 };
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxViewportDims);
+
+    return {
+        static_cast<uint32_t>(maxViewportDims[0]),
+        static_cast<uint32_t>(maxViewportDims[1])
+    };
+}
+
 void bnGraphicsOGLCommon::BeginFrame()
 {
     glBindFramebuffer(GL_FRAMEBUFFER, swpchTarget->fbo);

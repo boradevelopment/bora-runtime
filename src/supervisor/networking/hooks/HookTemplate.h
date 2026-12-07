@@ -17,8 +17,18 @@ static void Command(
 )
 {
     SupervisorGlobal::instance().getSocketManager()->hookCommand(
-        commandType, funcPtr);
+        commandType, funcPtr, true);
 }
+
+static void CommandUnauthorized(
+        u32 commandType,
+        void(*funcPtr)(i64 clientId, const SupervisorMessage& msg, SupervisorSocketManager* managerInstance0)
+)
+{
+    SupervisorGlobal::instance().getSocketManager()->hookCommand(
+        commandType, funcPtr, false);
+}
+
 
 static void OnConnect(
     void(*funcPtr)(i64 clientId, SupervisorSocketManager* managerInstance0)

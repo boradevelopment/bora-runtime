@@ -120,6 +120,12 @@ public:
         Atom normalType = XInternAtom(display, "_NET_WM_WINDOW_TYPE_NORMAL", False);
         XChangeProperty(display, window, windowType, XA_ATOM, 32, PropModeReplace, (unsigned char *)&normalType, 1);
 
+        XSizeHints sizeHints{};
+        sizeHints.flags = USPosition | PPosition;
+        sizeHints.x = 0;
+        sizeHints.y = 0;
+        XSetWMNormalHints(display, window, &sizeHints);
+
         return handle;
     }
 
@@ -127,11 +133,17 @@ public:
     static void SendMessage(SysHandle handle, unsigned int msg, long long wParam = 0, long long lParam = 0);
     static void ReceiveMessages(SysHandle handle);
 
-    static long getScreenWidth(ConstSysHandle handle);
-    static long getScreenHeight(ConstSysHandle handle);
+    static long getScreenWidth(SysHandle handle);
+    static long getScreenHeight(SysHandle handle);
     static WindowRect getWindowRect(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromWindowSpace(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromScreenSpace(ConstSysHandle handle);
+
+    static void setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position);
+    static void setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position);
+    static bool confineCursor(SysHandle handle, const WindowRect& bounds, ConfinedCursor& cCursor, WindowCursor cursor = {});
+    static void unconfineCursor(SysHandle handle, ConfinedCursor& cCursor);
+
     static u8 getDPIOfWindow(ConstSysHandle handle);
     static void processX11Events(Display* display);
 
@@ -149,6 +161,7 @@ public:
     static void setMoveResize(SysHandle handle, WindowEvent* event);
     static void setLPMMI(ConstSysHandle handle, const WindowMinMaxInfo& info);
     static void resizeWindow(ConstSysHandle handle, long width, long height);
+    static void moveWindow(SysHandle handle, const WindowRect& rect);
 };
 
 #endif

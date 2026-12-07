@@ -9,10 +9,10 @@
 #include "wasmtime.hh"
 #include <type_traits>
 #include <iostream>
-#include "../wasm/WasmTools.h"
+#include "guest/wasm/WasmTools.h"
 #include "logging/LogManager.h"
 #include "logging/LogStream.h"
-#include "../wasm/WasmRegistry.h"
+#include "guest/wasm/WasmRegistry.h"
 
 
 // To determine the kind a type is [TODO: move?]
@@ -155,5 +155,7 @@ public:
         check_error(error);
     }
 
-static wasmtime_global_t GlobalI64(wasmtime_linker_t* linker, const char* get_namespace, const char* str, int64_t int64, bool cond, wasmtime_context_t* context = nullptr);
+static wasmtime_error_t* Define(wasmtime_linker_t* linker, const char* ns, const char* name, wasmtime_extern_t* item, wasmtime_context_t* context = nullptr);
+
+static wasmtime_global_t GlobalI64(wasmtime_linker_t* linker, const char* get_namespace, const char* str, int64_t int64, bool mutable_, wasmtime_context_t* context = nullptr);
 };

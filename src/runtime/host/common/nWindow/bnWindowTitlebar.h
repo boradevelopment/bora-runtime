@@ -18,6 +18,7 @@
 #include "nGraphics/graphAdvanced.h"
 #include "nGraphics/bnGraphics.h"
 #include "bnWindowAbstracts.h"
+#include "nGUI/elements/titlebar/titlebarElement.h"
 
 class bnWindow;
 
@@ -35,6 +36,7 @@ public:
     void Update();
     void OnNCMouseMove();
     void OnMouseMove();
+    void OnMouseUp();
     int OnNCMouseButtonDown();
     void OnNCMouseButtonUp();
     void OnNCRMouseButtonUp(i64 l_param);
@@ -87,6 +89,11 @@ public:
     bnWindowTitlebarConfig& config;
     bool renderingAsCPU;
     bool moveClickOnce;
+    bool dragging = false;
+    ConfinedCursor confinedcursor;
+    WindowPoint draggingLastPoint;
+    WindowCursor grabCursor;
+    bool atTop = false;
     friend bnWindow;
 
     struct HoverFadeState {
@@ -133,6 +140,7 @@ public:
     static int win32_dpi_scale(int value, uint dpi);
     static void win32_center_rect_in_rect(WindowRect* to_center, const WindowRect* outer_rect);
     std::atomic_bool mouseOnBar = false;
+    bool mouseLeft = false;
     bool changed = false;
     bool hasChanged();
     CustomTitleBarButtonRects win32_get_title_bar_button_rects(const WindowRect* title_bar_rect);
@@ -161,9 +169,7 @@ public:
     // void ReleaseRenderVars(IGraphicsDevice* graphics);
 
     // BITMAP titleBarBit;
-    ResourceHandle<IGUIFont> titleFont;
     bool flickerEffect = false;
-private:
     HoverFadeState minimizeFade = {};
     HoverFadeState maximizeFade = {};
     HoverFadeState closeFade = {};
@@ -205,6 +211,9 @@ private:
     // ResourceHandle<IPipeline>* pipeline = nullptr;
     // ResourceHandle<IDescriptorSet>* set = nullptr;
     // ResourceHandle<void> data;
+private:
     IGUIRenderer* renderer;
+    // sUnorderedMap<IGUICanvas*, sUniquePointer<titlebarElement>> titlebarElements;
+    sUniquePointer<titlebarElement> tbElement;
 };
 

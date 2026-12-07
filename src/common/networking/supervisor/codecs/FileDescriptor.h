@@ -30,9 +30,9 @@ namespace SupervisorCodecs
              return WasmMemoryMapping;
          }
         WasmMemoryMappingFileDescriptor() = default;
-        WasmMemoryMappingFileDescriptor(std::span<const u8> buffer, size_t offset = 0)
+        WasmMemoryMappingFileDescriptor(DeserializeCursor& buffer)
         {
-            deserialize(buffer, offset);
+            deserialize(buffer);
         }
 
 
@@ -46,7 +46,7 @@ namespace SupervisorCodecs
         }
 
         // Deserializes bytes back into its own fields
-        bool deserializeFunc(std::span<const u8> buffer, size_t offset) override
+        bool deserializeFunc(DeserializeCursor& buffer) override
         {
             return true;
         }
@@ -57,9 +57,9 @@ namespace SupervisorCodecs
         sString appId;
         TAZAArchiveMappingFileDescriptor() = default;
         TAZAArchiveMappingFileDescriptor(sString appId) : appId(std::move(appId)) {}
-        TAZAArchiveMappingFileDescriptor(std::span<const u8> buffer, size_t offset = 0)
+        TAZAArchiveMappingFileDescriptor(DeserializeCursor& buffer)
         {
-            deserialize(buffer, offset);
+            deserialize(buffer);
         }
 
         u32 GetType() override
@@ -75,12 +75,10 @@ namespace SupervisorCodecs
         }
 
         // Deserializes bytes back into its own fields
-        bool deserializeFunc(std::span<const u8> buffer, size_t offset) override
+        bool deserializeFunc(DeserializeCursor& buffer) override
         {
-            auto appIdString = String(buffer, offset);
-            if (appIdString.payload.empty()) return false;
-            appId = appIdString;
-            return true;
+            appId = String(buffer);
+            return !appId.empty();
         }
     };
 
@@ -117,9 +115,9 @@ namespace SupervisorCodecs
                 type = this->fileDescriptor->GetType();
             }
         }
-        GeneralFileDescriptor(std::span<const u8> buffer, size_t offset = 0)
+        GeneralFileDescriptor(DeserializeCursor& buffer)
         {
-            deserialize(buffer, offset);
+            deserialize(buffer);
         }
 
         ISupervisorCodec* operator->() { return fileDescriptor.get(); }
@@ -134,12 +132,12 @@ namespace SupervisorCodecs
         }
 
         // Deserializes bytes back into its own fields
-        bool deserializeFunc(std::span<const u8> buffer, size_t offset) override
+        bool deserializeFunc(DeserializeCursor& buffer) override
         {
             // Use a reader starting from the given offset
-            BufferReader reader(buffer.subspan(offset));
+            CursorReader reader(buffer);
             reader.read(type);
-            fileDescriptor = std::make_unique<T>(buffer, offset+sizeof(type));
+            fileDescriptor = std::make_unique<T>(buffer);
 
             return true;
         }

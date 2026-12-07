@@ -10,7 +10,7 @@
 
 namespace SupervisorCodecs
 {
-    class ReadFile : public ISupervisorCodec
+    class FileTransfer : public ISupervisorCodec
     {
     public:
         i32 handle = -1;
@@ -18,11 +18,11 @@ namespace SupervisorCodecs
         u64 size = 0;
         u64 nmemb = 0;
 
-        ReadFile() = default;
-        ReadFile(i32 handle, u64 offset = 0, u64 size = 0, u64 nmemb = 0) : handle(handle), offset(offset), size(size), nmemb(nmemb) {}
-        ReadFile(std::span<const u8> buffer, size_t offset = 0)
+        FileTransfer() = default;
+        FileTransfer(i32 handle, u64 offset = 0, u64 size = 0, u64 nmemb = 0) : handle(handle), offset(offset), size(size), nmemb(nmemb) {}
+        FileTransfer(DeserializeCursor& cursor)
         {
-            deserialize(buffer, offset);
+            deserialize(cursor);
         }
 
         i32* operator->() { return &handle; }
@@ -44,16 +44,14 @@ namespace SupervisorCodecs
         }
 
         // Deserializes bytes back into its own fields
-        bool deserializeFunc(std::span<const u8> buffer, size_t offset) override
+        bool deserializeFunc(DeserializeCursor& buffer) override
         {
-            // Use a reader starting from the given offset
-            BufferReader reader(buffer.subspan(offset));
-            reader.read(handle);
-            reader.read(this->offset);
-            reader.read(size);
-            reader.read(nmemb);
+            CursorReader reader(buffer);
 
-            return true;
+            return reader.read(handle)
+                    && reader.read(this->offset)
+                    && reader.read(size)
+                    && reader.read(nmemb);
         }
     };
 
@@ -71,9 +69,9 @@ namespace SupervisorCodecs
 
         File() = default;
         File(u32 handle, u32 flags = 0) : handle(handle), flags(flags) {}
-        File(std::span<const u8> buffer, size_t offset = 0)
+        File(DeserializeCursor& buffer)
         {
-            deserialize(buffer, offset);
+            deserialize(buffer);
         }
 
         u32* operator->() { return &handle; }
@@ -92,10 +90,10 @@ namespace SupervisorCodecs
         }
 
         // Deserializes bytes back into its own fields
-        bool deserializeFunc(std::span<const u8> buffer, size_t offset) override
+        bool deserializeFunc(DeserializeCursor& buffer) override
         {
             // Use a reader starting from the given offset
-            BufferReader reader(buffer.subspan(offset));
+            CursorReader reader(buffer);
             reader.read(handle);
             reader.read(flags);
 

@@ -60,8 +60,8 @@ protected:
     }
 
     // Deserializes the permission structure from a binary buffer
-    bool deserializeFunc(std::span<const u8> buffer, size_t offset) override {
-        BufferReader reader(buffer, offset);
+    bool deserializeFunc(DeserializeCursor& buffer) override {
+        CursorReader reader(buffer);
 
         // 1. Read boolean flags
         u8 flags = 0;

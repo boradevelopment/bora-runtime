@@ -26,7 +26,6 @@ public:
     ~ClientSupervisorManager();
 
     void open();
-
     bool isConnected() const {return socket_->isConnected(); }
     [[nodiscard]] IDomainSocket* getSocket() const {return socket_.get();}
 

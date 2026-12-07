@@ -121,6 +121,14 @@ WindowPoint waylandLinuxWindow::getCursorPositionFromScreenSpace(ConstSysHandle 
     return getCursorPositionFromWindowSpace(handle);
 }
 
+void waylandLinuxWindow::setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position)
+{
+}
+
+void waylandLinuxWindow::setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position)
+{
+}
+
 u8 waylandLinuxWindow::getDPIOfWindow(ConstSysHandle handle)
 {
 

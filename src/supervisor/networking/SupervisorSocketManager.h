@@ -23,7 +23,7 @@ class SupervisorSocketManager
     struct ClientSession {
         u64 clientId;
         sUniquePointer<IDomainSocket> socket;
-        vec8 receivedData;
+        bool authorized = false;
         std::queue<OutgoingMessage> outgoingQueue;
         std::unordered_map<uint64_t, std::promise<SupervisorMessage>> pendingRequests_;
         std::mutex clientWriteMutex;
@@ -32,8 +32,10 @@ class SupervisorSocketManager
         std::thread readerThread;
         std::thread writerThread;
 
+
         std::atomic_bool disableReading = false;
         std::atomic_bool hasStoppedReading = false;
+
 
         ~ClientSession() {
             cvOutgoing.notify_all();
@@ -58,19 +60,19 @@ public:
     // Sends message and waits for a response
     SupervisorMessage communicate(u64 clientID, u32 commandType, const u8* data = nullptr, size_t size = 0);
     IDomainSocket* getSocket(u64 clientID);
-    ClientSession* getSession(i64 i64);
+    ClientSession* getSession(u64 clientID);
     using CommandCallback = std::function<void(u64 clientID, const SupervisorMessage&, SupervisorSocketManager*)>;
-    void hookCommand(u32 commandType, CommandCallback callback);
+    void hookCommand(u32 commandType, CommandCallback callback, bool authorized);
     void unhookCommand(u32 commandType);
     using ClientCallback = std::function<void(u64 clientID, SupervisorSocketManager*)>;
     void onConnect(const ClientCallback& function);
     void onDisconnect(const ClientCallback& function);
 private:
     void mainSupervisorLoop();
-    void supervisorServerLoop(i64 clientId);
+    void supervisorServerLoop(u64 clientId);
     void supervisorServerWriteLoop(ClientSession* client) const;
     void supervisorServerReadLoop(ClientSession* client);
-    void supervisorNewClientHook(i64 clientId);
+    void supervisorNewClientHook(u64 clientId);
     uint64_t nextRequestId_ = 0;
 
     std::thread acceptThread_;
@@ -83,7 +85,9 @@ private:
     std::string path;
     ThreadPool threadPool;
     std::unordered_map<u64, std::unique_ptr<ClientSession>> activeClients_;
-    std::unordered_map<u32, CommandCallback> commandHooks_;
+    std::atomic<size_t> activeThreadCount{0};
+    std::unordered_map<u32, CommandCallback> commandHooksAuthorized_;
+    std::unordered_map<u32, CommandCallback> commandHooksUnauthorized_;
     std::vector<ClientCallback> newClientHooks_;
     std::vector<ClientCallback> disconnectClientHooks_;
 };

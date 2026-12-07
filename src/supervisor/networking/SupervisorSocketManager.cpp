@@ -27,16 +27,13 @@ void SupervisorSocketManager::open()
 void SupervisorSocketManager::close()
 {
     gRunning = false;
-    std::lock_guard<std::mutex> lock(clientsMutex_);
-    for (auto& client : activeClients_ | std::views::values)
+    server->close();
+    while (activeThreadCount > 0) // wait till all detached main servers are done.
     {
-        client->socket->close();
-        // if (clientThread[client->clientId].joinable()) clientThread[client->clientId].join();
+        std::this_thread::yield();
     }
-    // clientThread.clear();
     if (acceptThread_.joinable()) acceptThread_.join();
     nextClientId_ = 0;
-    server->close();
 }
 
 IDomainSocketServer* SupervisorSocketManager::getServer() const
@@ -135,7 +132,7 @@ SupervisorMessage SupervisorSocketManager::communicate(u64 clientID, u32 command
         std::lock_guard<std::mutex> lock(clientsMutex_);
         auto it = activeClients_.find(clientID);
         if (it == activeClients_.end() || !it->second->socket->isConnected()) {
-            throw std::runtime_error("Client not connected or not found");
+            return {};
         }
 
         targetSocket = it->second->socket.get();
@@ -185,27 +182,25 @@ IDomainSocket* SupervisorSocketManager::getSocket(u64 clientID)
         std::lock_guard<std::mutex> lock(clientsMutex_);
         auto it = activeClients_.find(clientID);
         if (it == activeClients_.end() || !it->second->socket->isConnected()) {
-            throw std::runtime_error("Client not connected or not found");
+            return nullptr;
         }
 
         return it->second->socket.get();
     }
 }
 
-SupervisorSocketManager::ClientSession* SupervisorSocketManager::getSession(i64 clientId)
+SupervisorSocketManager::ClientSession* SupervisorSocketManager::getSession(u64 clientId)
 {
-    {
-        std::lock_guard<std::mutex> lock(clientsMutex_);
-        auto it = activeClients_.find(clientId);
-        if (it == activeClients_.end() || !it->second->socket->isConnected()) {
-            throw std::runtime_error("Client not connected or not found");
-        }
-
-        return it->second.get();
+    std::lock_guard<std::mutex> lock(clientsMutex_);
+    auto it = activeClients_.find(clientId);
+    if (it == activeClients_.end() || !it->second->socket->isConnected()) {
+        return nullptr;
     }
+
+    return it->second.get();
 }
 
-void SupervisorSocketManager::hookCommand(u32 commandType, CommandCallback callback)
+void SupervisorSocketManager::hookCommand(u32 commandType, CommandCallback callback, bool authorized)
 {
     if (gRunning)
     {
@@ -213,7 +208,8 @@ void SupervisorSocketManager::hookCommand(u32 commandType, CommandCallback callb
         return;
     }
     std::lock_guard<std::mutex> lock(clientsMutex_);
-    commandHooks_[commandType] = std::move(callback);
+    if (authorized) commandHooksAuthorized_[commandType] = std::move(callback);
+    else commandHooksUnauthorized_[commandType] = std::move(callback);
 }
 
 void SupervisorSocketManager::unhookCommand(u32 commandType)
@@ -224,7 +220,8 @@ void SupervisorSocketManager::unhookCommand(u32 commandType)
         return;
     }
     std::lock_guard<std::mutex> lock(clientsMutex_);
-    commandHooks_.erase(commandType);
+    if (commandHooksAuthorized_.contains(commandType)) commandHooksAuthorized_.erase(commandType);
+    if (commandHooksUnauthorized_.contains(commandType)) commandHooksUnauthorized_.erase(commandType);
 }
 
 void SupervisorSocketManager::onConnect(const ClientCallback& function)
@@ -264,9 +261,9 @@ void SupervisorSocketManager::mainSupervisorLoop()
    }
 
     u64 clientId = nextClientId_++;
-
-    {
+       {
     std::lock_guard<std::mutex> lock(clientsMutex_);
+    ++activeThreadCount;
     activeClients_[clientId] = std::make_unique<ClientSession>();
     activeClients_[clientId]->clientId = clientId;
     activeClients_[clientId]->socket = std::move(clientSocket);
@@ -277,27 +274,27 @@ void SupervisorSocketManager::mainSupervisorLoop()
     }
 }
 
-void SupervisorSocketManager::supervisorServerLoop(i64 clientId)
+void SupervisorSocketManager::supervisorServerLoop(u64 clientId)
 {
-      bora::thread::nameThread(std::format("svServer{}", clientId).c_str());
-        ClientSession* client = nullptr;
-        IDomainSocket* clientSocket = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(clientsMutex_);
-            auto it = activeClients_.find(clientId);
-            if (it != activeClients_.end()) {
-                clientSocket = it->second->socket.get();
-                client = it->second.get();
-            }
+    bora::thread::nameThread(std::format("svServer{}", clientId).c_str());
+    ClientSession* client = nullptr;
+    IDomainSocket* clientSocket = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(clientsMutex_);
+        auto it = activeClients_.find(clientId);
+        if (it != activeClients_.end()) {
+            clientSocket = it->second->socket.get();
+            client = it->second.get();
         }
+    }
 
-        if (!clientSocket) {
-            for (const auto & disconnect_client_hook : disconnectClientHooks_)
-            {
-                disconnect_client_hook(clientId, this);
-            }
-            return; // Client session not found
+    if (!clientSocket) {
+        for (const auto & disconnect_client_hook : disconnectClientHooks_)
+        {
+            disconnect_client_hook(clientId, this);
         }
+        return; // Client session not found
+    }
 
     client->writerThread = std::thread(&SupervisorSocketManager::supervisorServerWriteLoop, this, client);
     client->readerThread = std::thread(&SupervisorSocketManager::supervisorServerReadLoop, this, client);
@@ -318,8 +315,10 @@ void SupervisorSocketManager::supervisorServerLoop(i64 clientId)
     {
         disconnect_client_hook(clientId, this);
     }
+
     std::lock_guard<std::mutex> lock(clientsMutex_);
     activeClients_.erase(clientId);
+    --activeThreadCount;
 }
 
 void SupervisorSocketManager::supervisorServerWriteLoop(ClientSession* client) const
@@ -398,9 +397,18 @@ void SupervisorSocketManager::supervisorServerReadLoop(ClientSession* client)
             // Handle unsolicited incoming command from supervisor
             CommandCallback callback = nullptr;
             {
-                auto it = commandHooks_.find(incomingMsg.commandType);
-                if (it != commandHooks_.end()) {
-                    callback = it->second;
+                if (SupervisorGlobal::instance().getClient(clientId) && SupervisorGlobal::instance().getClient(clientId)->isAuthorized())
+                {
+                    auto it = commandHooksAuthorized_.find(incomingMsg.commandType);
+                    if (it != commandHooksAuthorized_.end()) {
+                        callback = it->second;
+                    }
+                } else
+                {
+                    auto it = commandHooksUnauthorized_.find(incomingMsg.commandType);
+                    if (it != commandHooksUnauthorized_.end()) {
+                        callback = it->second;
+                    }
                 }
             }
 
@@ -420,7 +428,7 @@ void SupervisorSocketManager::supervisorServerReadLoop(ClientSession* client)
     }
 }
 
-void SupervisorSocketManager::supervisorNewClientHook(i64 clientId)
+void SupervisorSocketManager::supervisorNewClientHook(u64 clientId)
 {
     bora::thread::nameThread("svNewCliHook");
     for (const auto & new_client_hook : newClientHooks_)

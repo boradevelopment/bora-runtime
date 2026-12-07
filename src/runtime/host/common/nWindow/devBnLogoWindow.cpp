@@ -150,7 +150,7 @@ void devBnLogoWindow::updateFunction(bnUserWindow* window, unsigned int msg, uin
             tbDesc.isRenderTarget = true;
             window->userGraphics->CreateTexture(tbDesc, nullptr, &texture);
             // in-engine gui system incomplete.
-            window->userGraphics->CallFunctionInSubmission([=](IGraphicsDevice* device) {
+            window->userGraphics->CallFunctionInSubmission([&](IGraphicsDevice* device) {
                 auto surface = window->defaultGUIRenderer->createFrameSurface(texture);
                 auto svg = load_svg("blogo_anim.svg");
                 IGUISize containerSize = IGUISize::Make(surface->GetWidth(), surface->GetHeight());

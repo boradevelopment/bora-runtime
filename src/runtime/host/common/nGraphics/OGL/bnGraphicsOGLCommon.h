@@ -252,7 +252,7 @@ public:
     RenderTargetOGL(const RenderTargetDesc& d) : desc(d) {}
    // ~RenderTargetOGL() { }
 
-    void* GetNativeHandle() override { return (void*)fbo; }
+    void* GetNativeHandle() override { return reinterpret_cast<void*>(fbo); }
 
     void Release() override {
         colorAttachments.clear();
@@ -341,6 +341,7 @@ public:
     }
 
     // bool Init() override;
+    Extent2D GetSurfaceExtent() override;
     void BeginFrame() override;
     void EndFrame() override;
     void Shutdown() override;

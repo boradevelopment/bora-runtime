@@ -1,10 +1,8 @@
 #pragma once
 #include <thread>
 #include <atomic>
-#include <map>
 #include <mutex>
-#include "guest/templates/hostSymbolTemplate.hpp"
-#include "../templates/LinkerTemplate.h"
+#include "guest/imports/templates/LinkerTemplate.h"
 
 enum class BoraThreadState {
     Running,     // Actively executing Wasm instructions
@@ -48,19 +46,14 @@ struct BoraModuleThread
     }
 };
 
-class BoraThreadSymbols : public HostSymbolTemplate {
+class BoraThreadSymbols {
 public:
-    const char* get_namespace() const override {
-        return "bora::thread";
-    }
-
     static inline sUnorderedMap<int, sUniquePointer<BoraModuleThread>> threads;
     static inline std::atomic<int> id_counter = -1;
     static inline std::atomic<bool> epochThreadActive;
     static inline std::thread epochThread;
     static inline std::mutex mutex;
 
-public:
     static void CreateMainThread(const WasmRuntimeModule* module);
     static void CreateEpochThread();
     static void ShutdownAllThreads();
@@ -73,7 +66,7 @@ public:
     static void detach_thread(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller, int thread_id);
     static void set_thread_name(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller, int thread_id, u64 namePtr);
     static u64 get_thread_name(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller, int thread_id);
-        static i64 get_thread_id(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller);
+    static i64 get_thread_id(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller);
     static void thread_sleep_for(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller, u64 time);
     static void thread_sleep_until(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller, u64 time);
     static void thread_sleep_yield(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* moduleCaller);
@@ -86,23 +79,6 @@ public:
     )
     {
         return nullptr;
-    }
-
-    void bind_symbols(wasmtime_linker_t* linker) const override
-    {
-        const char* ns = get_namespace();
-        LinkerTemplate::Function(linker, ns, "createThread", create_thread);
-        LinkerTemplate::Function(linker, ns, "joinThread", join_thread);
-        LinkerTemplate::Function(linker, ns, "interruptThread", interrupt_thread);
-        LinkerTemplate::Function(linker, ns, "resumeThread", resume_thread);
-        LinkerTemplate::Function(linker, ns, "killThread", kill_thread);
-        LinkerTemplate::Function(linker, ns, "detachThread", detach_thread);
-        LinkerTemplate::Function(linker, ns, "setThreadName", set_thread_name);
-        LinkerTemplate::Function(linker, ns, "getThreadName", get_thread_name);
-        LinkerTemplate::Function(linker, ns, "getThreadId", get_thread_id);
-        LinkerTemplate::Function(linker, ns, "sleepFor", thread_sleep_for);
-        LinkerTemplate::Function(linker, ns, "sleepUntil", thread_sleep_until);
-        LinkerTemplate::Function(linker, ns, "yield", thread_sleep_yield);
     }
 };
 

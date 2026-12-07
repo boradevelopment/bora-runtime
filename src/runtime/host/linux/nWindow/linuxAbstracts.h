@@ -110,3 +110,19 @@ struct LinuxCursorHandle {
 #endif
 };
 
+struct LinuxConfinedCursorHandle {
+#ifdef BORA_HAS_X11
+    struct
+    {
+        // X11 cursor resource
+        ::Window window = 0;
+    } x11;
+#endif
+
+#ifdef BORA_HAS_WAYLAND
+    struct
+    {
+
+    } wayland;
+#endif
+};

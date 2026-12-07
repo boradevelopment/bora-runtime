@@ -5,11 +5,10 @@
  * Purpose: WASI Symbols (Memory64 Aligned for Wasmtime)
  */
 #pragma once
-#include "guest/templates/hostSymbolTemplate.hpp"
-#include <cstring>
-#include <algorithm>
 #include <iostream>
 #include <random>
+#include "guest/wasm/WasmCommon.h"
+#include "guest/wasm/WasmTools.h"
 
 #pragma pack(push, 1) // Force no padding
 struct ioVectorArray {
@@ -32,33 +31,67 @@ struct wasi_prestat_t {
 };
 #pragma pack(pop)
 
-class WasiHostSymbols : public HostSymbolTemplate {
-private:
-    // Helper to resolve a 64-bit WASM offset into a real host native address
-    static uint8_t* get_native_memory(wasmtime_caller_t* caller, const WasmRuntimeModule* module) {
-        return wasmtime_sharedmemory_data(module->sharedMemory);
-    }
+class WasiHostSymbols {
 
+public:
     static int32_t args_sizes_get_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller,  uint64_t argc_ptr, uint64_t argv_buf_size_ptr) {
-        uint8_t* mem_base = get_native_memory(caller, module);
-        if (!mem_base) return 21; // WASI_EFAULT
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
+        if (!mem_base)
+        {
+            return 21; // WASI_EFAULT
+        }
 
-        uint64_t* argc = reinterpret_cast<uint64_t*>(mem_base + argc_ptr);
-        uint64_t* argv_buf_size = reinterpret_cast<uint64_t*>(mem_base + argv_buf_size_ptr);
+        const auto args = AppParam::getArgumentsAfterKey("");
 
-        if (argc) *argc = 0;
-        if (argv_buf_size) *argv_buf_size = 0;
+        uint64_t total_buf_size = 0;
+        for (const auto& arg : args)
+        {
+            total_buf_size += static_cast<uint64_t>(arg.size()) + 1; // +1 for '\0'
+        }
+
+        auto* out_argc = reinterpret_cast<uint64_t*>(mem_base + argc_ptr);
+        auto* out_buf_size = reinterpret_cast<uint64_t*>(mem_base + argv_buf_size_ptr);
+
+        if (out_argc)
+        {
+            *out_argc = static_cast<uint64_t>(args.size());
+        }
+        if (out_buf_size)
+        {
+            *out_buf_size = total_buf_size;
+        }
 
         return 0; // WASI_ESUCCESS
     }
 
     // WASI args_get (Memory64 pointers: uint64_t)
     static int32_t args_get_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, uint64_t argv_ptr, uint64_t argv_buf_ptr) {
-        return 0; // WASI_ESUCCESS
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
+        if (!mem_base)
+        {
+            return 21; // WASI_EFAULT
+        }
+
+        const auto args = AppParam::getArgumentsAfterKey("");
+
+        auto* argv_out = reinterpret_cast<uint64_t*>(mem_base + argv_ptr);
+        uint64_t current_guest_addr = argv_buf_ptr;
+
+        for (size_t i = 0; i < args.size(); ++i)
+        {
+            const std::string& arg = args[i];
+            const size_t copy_len = arg.size() + 1; // includes trailing '\0'
+
+            std::memcpy(mem_base + current_guest_addr, arg.c_str(), copy_len);
+            argv_out[i] = current_guest_addr;
+            current_guest_addr += static_cast<uint64_t>(copy_len);
+        }
+
+        return 0; // WASI_ESUCCESS  
     }
 
     static int32_t fd_seek_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, int32_t fd, int64_t offset, int32_t whence, uint64_t newoffset_ptr) {
-        uint8_t* mem_base = get_native_memory(caller, module);
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
         if (!mem_base) return 21; // WASI_EFAULT
 
         uint64_t* res_newoffset = reinterpret_cast<uint64_t*>(mem_base + newoffset_ptr);
@@ -69,7 +102,7 @@ private:
     }
 
     static int32_t fd_write_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, int32_t fd, uint64_t iov_offset, uint64_t iov_cnt, uint64_t nwritten_offset) {
-        uint8_t* mem_base = get_native_memory(caller, module);
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
         if (!mem_base) return 21; // WASI_EFAULT
 
         auto* iovs = reinterpret_cast<ioVectorArray*>(mem_base + iov_offset);
@@ -90,9 +123,9 @@ private:
     }
 
     static int32_t fd_read_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller,  int32_t fd, uint64_t iovs_ptr, uint64_t iovs_cnt, uint64_t nread_ptr) {
-        if (fd != 0) return 8; // WASI_EBADF (Bad file descriptor)
+    if (fd != 0) return 8; // WASI_EBADF (Bad file descriptor)
 
-    uint8_t* mem_base = get_native_memory(caller, module);
+    uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
     if (!mem_base) return 21; // WASI_EFAULT
 
     auto* iovs = reinterpret_cast<ioVectorArray*>(mem_base + iovs_ptr);
@@ -148,7 +181,7 @@ private:
     }
 
     static int32_t fd_fdstat_get_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, int32_t fd, uint64_t fdstat_ptr) {
-        uint8_t* mem_base = get_native_memory(caller, module);
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
         if (!mem_base) return 21; // WASI_EFAULT
 
         auto* stat = reinterpret_cast<wasi_fdstat_t*>(mem_base + fdstat_ptr);
@@ -174,7 +207,7 @@ private:
     }
 
     static int32_t environ_sizes_get_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, uint64_t env_count_ptr, uint64_t env_buf_size_ptr) {
-        uint8_t* mem_base = get_native_memory(caller, module);
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
         if (!mem_base) return 21; // WASI_EFAULT
 
         uint64_t* count = reinterpret_cast<uint64_t*>(mem_base + env_count_ptr);
@@ -190,7 +223,7 @@ private:
     }
 
     static int32_t clock_time_get_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, int32_t id, uint64_t precision, uint64_t time_ptr) {
-        uint8_t* mem_base = get_native_memory(caller, module);
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
         if (!mem_base) return 21; // WASI_EFAULT
 
         // Fetch monotonic system clock ticks
@@ -215,7 +248,7 @@ private:
     }
 
     static int32_t random_get_handler(const WasmRuntimeModule* module, const WasmThreadInstance* threadInstance, wasmtime_caller_t* caller, uint64_t buf_ptr, uint64_t buf_len) {
-        uint8_t* mem_base = get_native_memory(caller, module);
+        uint8_t* mem_base = WasmTools::getBaseMemoryOfModule(module);
         if (!mem_base) return 21; // WASI_EFAULT (Bad address)
 
         // Optional bounds safety check
@@ -232,25 +265,5 @@ private:
         return 0; // WASI_ESUCCESS
     }
 
-public:
     WasiHostSymbols() = default;
-
-    const char* get_namespace() const override { return "wasi_snapshot_preview1"; }
-
-    void bind_symbols(wasmtime_linker_t* linker) const override {
-        const char* ns = get_namespace();
-
-        LinkerTemplate::Function(linker, ns, "args_sizes_get", args_sizes_get_handler);
-        LinkerTemplate::Function(linker, ns, "args_get", args_get_handler);
-        LinkerTemplate::Function(linker, ns, "fd_write", fd_write_handler);
-        LinkerTemplate::Function(linker, ns, "fd_seek", fd_seek_handler);
-        LinkerTemplate::Function(linker, ns, "fd_read", fd_read_handler);
-        LinkerTemplate::Function(linker, ns, "fd_fdstat_get", fd_fdstat_get_handler);
-        LinkerTemplate::Function(linker, ns, "fd_prestat_get", fd_prestat_get_handler);
-        LinkerTemplate::Function(linker, ns, "fd_prestat_dir_name", fd_prestat_dir_name_handler);
-        LinkerTemplate::Function(linker, ns, "environ_sizes_get", environ_sizes_get_handler);
-        LinkerTemplate::Function(linker, ns, "environ_get", environ_get_handler);
-        LinkerTemplate::Function(linker, ns, "clock_time_get", clock_time_get_handler);
-        LinkerTemplate::Function(linker, ns, "random_get", random_get_handler);
-    }
 };

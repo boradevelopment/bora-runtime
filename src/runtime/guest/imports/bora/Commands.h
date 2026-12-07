@@ -9,10 +9,10 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
-#include "../templates/LinkerTemplate.h"
-#include "../wasm/WasmTools.h"
+#include "guest/imports/templates/LinkerTemplate.h"
+#include "guest/wasm/WasmTools.h"
 #include "nCommon/CommandRegistry.h"
-#include "../templates/hostSymbolTemplate.hpp"
+#include "guest/imports/templates/ImportCommandRegister.h"
 
 struct HostCommandListRecord {
     std::string name;
@@ -108,20 +108,3 @@ public:
          });
      }
 };
-
-class HostCommandSymbols :  public HostSymbolTemplate {
-public:
-    const char* get_namespace() const override {
-        return "bora::commandList";
-    }
-
-    void bind_symbols(wasmtime_linker_t* linker) const override
-    {
-        const char* ns = get_namespace();
-        LinkerTemplate::Function(linker, ns, "initialize", HostCommandManager::Initialize);
-        LinkerTemplate::Function(linker, ns, "update", HostCommandManager::Update);
-        LinkerTemplate::Function(linker, ns, "register", HostCommandManager::RegisterCommand);
-    }
-
-};
-

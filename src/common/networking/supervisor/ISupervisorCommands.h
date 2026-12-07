@@ -1,4 +1,5 @@
 enum SupervisorCommandType : u32 {
+    Connected = 0x11,
     CreateClient = 0x10, // Creates a authorized client (process made by supervisor) for security.
     GetVersion = 0x01,
     Ping = 0x02,

@@ -220,6 +220,7 @@ inline GLenum ToGLPrimitiveType(PrimitiveType type) {
         case PrimitiveType::LineStrip:glMode = GL_LINE_STRIP; break;
         case PrimitiveType::Triangles: glMode = GL_TRIANGLES; break;
         case PrimitiveType::TriangleStrip: glMode = GL_TRIANGLE_STRIP; break;
+        default: glMode = GL_TRIANGLES;
     }
 
     return glMode;

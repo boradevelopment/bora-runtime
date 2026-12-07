@@ -26,6 +26,7 @@ public:
 
     // Getter for path if bound
     virtual const std::string& get_path() const = 0;
+    virtual int get_pid() const = 0;
 };
 
 class IDomainSocketServer {

@@ -5,12 +5,9 @@
  * Purpose: ?
 */
 #pragma once
-#include <sys/mman.h> // todo: linux only.
-#include <sys/stat.h>
-
-#include "IMappedMemory.h"
+#include "memory/IMappedMemory.h"
 #include "app/IAppPermissions.h"
-
+#include "process/IProcess.h"
 
 // Dependency for the client, it is stored inside the client and will never be independent.
 class SupervisorDependency
@@ -35,11 +32,14 @@ public:
     SupervisorDependency* getDependency(const sString& id);
     IMappedMemory* getArchiveMapping() const;
     IMappedMemory* getWasmMemoryMapping() const;
+    IProcess* getProcess();
     std::shared_ptr<AppPermissions> getPermissions(); // permissions are pointers because they are only 1 permission object per client that are shared and updated.
     void setFileDescriptor(int fd);
     void setFileDescriptorArchive(int fd);
     void addDependency(const sString& id, int fd);
     void setAppId(const sString& id);
+    bool isAuthorized() const;
+    void setProcess(sUniquePointer<IProcess> process);
 
 private:
     bool authorized = false;
@@ -49,5 +49,6 @@ private:
     sUnorderedMap<sString, SupervisorDependency> dependencies_;
     sUniquePointer<IMappedMemory> wasmMemoryMapping;
     sUniquePointer<IMappedMemory> archiveMapping;
+    sUniquePointer<IProcess> process_;
 };
 

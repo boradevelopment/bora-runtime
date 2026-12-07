@@ -20,6 +20,29 @@ PosixDomainSocket::~PosixDomainSocket() {
     PosixDomainSocket::close();
 }
 
+int PosixDomainSocket::get_pid() const
+{
+    if (socket_fd_ < 0)
+    {
+        return 0;
+    }
+
+    ucred cred{};
+    socklen_t len = sizeof(cred);
+
+    if (::getsockopt(socket_fd_, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0)
+    {
+        return 0;
+    }
+
+    if (len != sizeof(cred))
+    {
+        return 0;
+    }
+
+    return cred.pid;
+}
+
 bool PosixDomainSocket::send(const void *data, size_t size) {
     if (socket_fd_ == -1 || data == nullptr || size == 0) {
         return false;
@@ -211,11 +234,15 @@ bool PosixDomainSocket::reconnect() {
     if (sock == -1) {
         return false;
     }
-
+    const int flags = ::fcntl(sock, F_GETFD);
+    if (flags < 0)
+    {
+        return false;
+    }
+    ::fcntl(sock, F_SETFD, flags | FD_CLOEXEC);
     struct sockaddr_un addr;
     std::memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-
     if (socket_path_.length() >= sizeof(addr.sun_path)) {
         ::close(sock);
         return false;
@@ -249,9 +276,14 @@ bool PosixDomainSocket::create_pair(std::unique_ptr<IDomainSocket> sockets[2]) {
 PosixDomainSocketServer::PosixDomainSocketServer(const std::string &path): server_fd_(-1), socket_path_(path) {
 
     server_fd_ = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    const int flags = ::fcntl(server_fd_, F_GETFD);
+    if (flags < 0)
+    {
+        return;
+    }
+    ::fcntl(server_fd_, F_SETFD, flags | FD_CLOEXEC);
     if (server_fd_ == -1) return;
     unlink(path.c_str());
-
     struct sockaddr_un addr;
     std::memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;

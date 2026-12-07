@@ -41,20 +41,48 @@ public:
      * This avoids virtual function default argument warnings while forwarding
      * the call to the protected implementation.
      *
-     * @param buffer Read-only span containing the incoming packet bytes.
-     * @param offset Byte offset indicating where to start reading within the buffer.
-     *               Note: While an explicit offset allows for out-of-order or custom
-     *               parsing, reading fields in order is strongly
-     *               recommended for organization.
+     * @param cursor A struct with a offset and the data to know what to read.
      * @return true if deserialization succeeded, false if the buffer was truncated or malformed.
      */
-    bool deserialize(std::span<const u8> buffer, size_t offset = 0) // fix for default arguments in virtual warnings
+    bool deserialize(DeserializeCursor& cursor) // fix for default arguments in virtual warnings
     {
-        return deserializeFunc(buffer, offset);
+        return deserializeFunc(cursor);
+    }
+
+    /**
+      * Non-virtual wrapper for deserializing the message from a byte span.
+      * This avoids virtual function default argument warnings while forwarding
+      * the call to the protected implementation. This will create a temporary cursor, this will NOT update your offset.
+      *
+      * @param data The span of data to deserialize
+      * @return true if deserialization succeeded, false if the buffer was truncated or malformed.
+      */
+    bool deserialize(std::span<const u8> data) // fix for default arguments in virtual warnings
+    {
+        DeserializeCursor cursor(data);
+        return deserializeFunc(cursor);
+    }
+
+    /**
+      * Non-virtual wrapper for deserializing the message from a byte span.
+      * This avoids virtual function default argument warnings while forwarding
+      * the call to the protected implementation. This will create a temporary cursor, this will update your offset
+      * for you but it's recommanded to use the cursor struct instead.
+      *
+      * @param data The span of data to deserialize
+      * @param offset The offset you will set, it will get automatically updated for you
+      * @return true if deserialization succeeded, false if the buffer was truncated or malformed.
+      */
+    bool deserialize(std::span<const u8> data, size_t& offset) // fix for default arguments in virtual warnings
+    {
+        DeserializeCursor cursor(data, offset);
+        bool result = deserializeFunc(cursor);
+        offset = cursor.offset;
+        return result;
     }
 
 protected:
-    virtual bool deserializeFunc(std::span<const u8> buffer, size_t offset) = 0;
+    virtual bool deserializeFunc(DeserializeCursor& cursor) = 0;
     virtual bool serializeFunc(vec8& buffer) const = 0;
 };
 
@@ -84,17 +112,14 @@ protected:
         return true;
     }
 
-    bool deserializeFunc(const std::span<const u8> buffer, size_t offset) override
+    bool deserializeFunc(DeserializeCursor& buffer) override
     {
-        BufferReader reader(buffer);
+        CursorReader reader(buffer);
 
-        // 1. Read command type
         if (!reader.read(commandType))
         {
             return false;
         }
-
-        // 2. Read request ID
         if (!reader.read(requestId))
         {
             return false;
@@ -105,11 +130,8 @@ protected:
             return false;
         }
 
-        // 3. Read payload size
         u32 payloadSize = 0;
         if (!reader.read(payloadSize)) return false;
-
-        // 4. Read payload data
         payload.resize(payloadSize);
         if (payloadSize > 0) {
             if (!reader.readBytes(payload.data(), payloadSize)) {
@@ -118,6 +140,10 @@ protected:
         }
 
 
+        if (buffer.remaining() > 0)
+        {
+            LOG_WARN(LogManager::instance().getLogger("bora.networking")) << "Buffer is bigger than needed";
+        }
 
         return true;
     }
@@ -136,7 +162,8 @@ public:
             if (headBuffer_.size() != sizeof(u32)) headBuffer_.resize(sizeof(u32));
             auto recv = socket_->receive(headBuffer_.data(), sizeof(u32));
             if (recv != sizeof(u32) || headBuffer_.size() != sizeof(u32)) return false; // NOT AN U32 value
-            BufferReader(headBuffer_.data(), headBuffer_.size()).read(size);
+            DeserializeCursor buffer(headBuffer_);
+            CursorReader(buffer).read(size);
             if (size == 0)
             {
                 headBuffer_.clear();

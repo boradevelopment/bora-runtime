@@ -7,19 +7,19 @@ SupervisorSocketManager* SupervisorGlobal::getSocketManager()
     return &manager;
 }
 
-void SupervisorGlobal::addClient(i64 clientId)
+void SupervisorGlobal::addClient(u64 clientId)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     clients_[clientId] = std::make_shared<SupervisorClient>(clientId);
 }
 
-void SupervisorGlobal::removeClient(i64 clientId)
+void SupervisorGlobal::removeClient(u64 clientId)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     clients_.erase(clientId);
 }
 
-std::shared_ptr<SupervisorClient> SupervisorGlobal::getClient(i64 clientId)
+std::shared_ptr<SupervisorClient> SupervisorGlobal::getClient(u64 clientId)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = clients_.find(clientId);

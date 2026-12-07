@@ -12,6 +12,9 @@ bnWindow::~bnWindow()
     bnWindow::preDestroyFunctions();
     delete rootAudioDevice;
     delete graphics;
+#ifdef __linux__
+    delete handle;
+#endif
 }
 
 void bnWindow::close() {

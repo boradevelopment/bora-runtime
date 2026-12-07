@@ -7,4 +7,5 @@ SUPERVISOR_REGISTER_SERVER(registerSupervisorClientFSHooks) {
     HookTemplate::Command(CloseFile, SupervisorClientFSHook::close_file);
     HookTemplate::Command(ReadFile, SupervisorClientFSHook::read_file);
     HookTemplate::Command(SeekFile, SupervisorClientFSHook::seek_file);
+    HookTemplate::Command(WriteFile, SupervisorClientFSHook::write_file);
 }

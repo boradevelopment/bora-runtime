@@ -39,6 +39,11 @@ IMappedMemory* SupervisorClient::getWasmMemoryMapping() const
     return wasmMemoryMapping.get();
 }
 
+IProcess* SupervisorClient::getProcess()
+{
+    return process_.get();
+}
+
 void SupervisorClient::setFileDescriptor(int fd)
 {
     wasmMemoryMapping = std::move(MappedMemoryFactory::filedescriptor(fd, 0x2000000));
@@ -57,5 +62,16 @@ void SupervisorClient::addDependency(const sString& id, int fd)
 void SupervisorClient::setAppId(const sString& id)
 {
     appId = id;
+}
+
+bool SupervisorClient::isAuthorized() const
+{
+    return authorized;
+}
+
+void SupervisorClient::setProcess(sUniquePointer<IProcess> process)
+{
+    authorized = true;
+    process_ = std::move(process);
 }
 

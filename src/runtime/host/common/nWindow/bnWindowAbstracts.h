@@ -101,6 +101,7 @@ enum class WindowEventType {
     Resize,
     KeyDown,
     KeyUp,
+    MouseLeave,
     MouseMove,
     MouseButtonDown,
     MouseButtonUp,
@@ -155,6 +156,14 @@ struct WindowCursor {
     LinuxCursorHandle nativeHandle;
 #endif
 };
+
+
+struct ConfinedCursor {
+#ifdef __linux__
+    LinuxConfinedCursorHandle nativeHandle;
+#endif
+};
+
 
 namespace WindowMessages
 {

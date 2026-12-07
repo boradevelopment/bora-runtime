@@ -25,6 +25,8 @@ public:
 
     ~PosixDomainSocket() override;
 
+    int get_pid() const override;
+
     // should block.
     bool send(const void* data, size_t size) override;
 

@@ -8,7 +8,7 @@
 #include "WasmRegistry.h"
 #include "app/IAppPermissions.h"
 #include "guest/wasm/WasmTools.h"
-#include "guest/stl/thread.h"
+#include "guest/imports/stl/thread.h"
 #include "logging/LogStream.h"
 #include "networking/supervisor/hooks/SupervisorHookRegister.h"
 
@@ -19,19 +19,23 @@ WasmGlobal::WasmGlobal(wasmtime_context_t* context, wasm_engine_t* engine, wasmt
 {
     mgr = this;
     wasmtime_error_t* error;
-    globalSymbols = new guestImports();
-    globalSymbols->initalizeSymbols();
     linker_ = wasmtime_linker_new(engine);
     wasmtime_linker_allow_shadowing(linker_, true);
     error = wasmtime_linker_define_wasi(linker_);
-    globalSymbols->registerSymbol(linker_);
+    guestImports::registerSymbols(linker_);
     logger_ = LogManager::instance().getLogger("bora.module.libraries");
     supervisor_ = std::make_unique<ClientSupervisorManager>();
     SupervisorHookRegister::registerClient();
     supervisor_->open();
-    while (!supervisor_->isConnected())
+    while (!supervisor_->isConnected() || !fully_connected)
     {
 
+    }
+    auto message = supervisor_->communicate(Ping);
+    if (!message.payload.empty()) // Client side check, ping on authorized connections return empty payloads, however unauthorized doesn't.
+    { // This is done just for the sake of the user, regardless of this check, no commands can be used, you'll run into a deadend as the client.
+        LOG_ERROR(logger_) << "Client is not authorized.";
+        supervisor_->getSocket()->close();
     }
 }
 
@@ -246,7 +250,7 @@ bool WasmGlobal::registerRuntimeLibrary(const std::string& lib_name, const std::
     }
 
     // Load modules will recursively load needed dependencies if found, so this will be called again.
-    const WasmRuntimeModule* dep_module = WasmModuleLoader::loadModuleByTAZA(this, store_, context_, engine_, path.c_str(), sharedMemory_, globalStack_, true);
+    const WasmRuntimeModule* dep_module = WasmModuleLoader::loadModuleByTAZA(this, path.c_str(), sharedMemory_, globalStack_, true);
     if (dep_module == nullptr) return false;
 
     // Verify all imports needed by this dynamic library are already available
@@ -399,7 +403,6 @@ void WasmGlobal::removeFromTail(u64 memorySize)
 
 void WasmGlobal::destroy()
 {
-    if (globalSymbols) delete globalSymbols;
     for (const auto& libInstance : library_instances_) {
         wasmtime_store_epoch_deadline_callback(libInstance.second->mainThread.store, BoraThreadSymbols::stub_epoch_callback, nullptr, nullptr); // fix for epoch callback bugs
         auto instance = libInstance.second;

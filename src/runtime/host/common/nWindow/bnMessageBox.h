@@ -100,7 +100,8 @@ public:
 
         titleBar = std::make_unique<bnWindowTitlebar>(*this, *titleBarCOnfig);
         guiRenderer = guiManager->createGPURenderer();
-        descriptionFont = fontManager.getFont("Segoe UI", 18);
+        bodyFont = fontManager.getFont("Segoe UI", 18);
+        descriptionFont = fontManager.getFont("Segoe UI", 16);
 
         pauseRender = true;
         choice = GetBestGraphicsChoice(0, false);
@@ -111,14 +112,14 @@ public:
 
         //SkRect bounds;
         UXRect boundsMsg;
-        auto msgWidth = (int)ceil(titleBar->titleFont->measureText(u16msg.c_str(), u16msg.size() * sizeof(char16_t),
+        auto msgWidth = (int)ceil(bodyFont->measureText(u16msg.c_str(), u16msg.size() * sizeof(char16_t),
                                                                    UXTextEncoding::kUTF16, &boundsMsg));
 
         float maxTextWidth = 400.0f; // wrap width limit
-        wrappedLines = wrapText(u16dc, titleBar->titleFont, maxTextWidth);
+        wrappedLines = wrapText(u16dc, bodyFont, maxTextWidth);
 
         // Compute total height
-        float lineHeight = titleBar->titleFont->getSpacing();
+        float lineHeight = bodyFont->getSpacing();
         float totalHeight = wrappedLines.size() * lineHeight;
 
         // Compute widest line
@@ -126,7 +127,7 @@ public:
         UXRect tmp;
         for (auto& line : wrappedLines)
         {
-            float w = titleBar->titleFont->measureText(line.c_str(), line.size() * sizeof(char16_t),
+            float w = bodyFont->measureText(line.c_str(), line.size() * sizeof(char16_t),
                                                        UXTextEncoding::kUTF16, &tmp);
             maxLineWidth = std::max(maxLineWidth, w);
         }
@@ -202,6 +203,7 @@ private:
     ResourceHandle<IViewPort> iMain;
     std::vector<uint8_t> pixels;
     ResourceHandle<IGUIFont> descriptionFont;
+    ResourceHandle<IGUIFont> bodyFont;
     std::u16string u16msg;
     std::u16string u16dc;
     std::vector<std::u16string> wrappedLines;

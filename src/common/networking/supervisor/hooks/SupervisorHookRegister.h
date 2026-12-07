@@ -8,12 +8,12 @@
 #include <vector>
 #include <functional>
 
-class HookRegistry {
+class SupervisorHookRegistry {
 public:
     using RegisterCallback = void (*)();
 
-    static HookRegistry& instance() {
-        static HookRegistry inst;
+    static SupervisorHookRegistry& instance() {
+        static SupervisorHookRegistry inst;
         return inst;
     }
 
@@ -44,15 +44,15 @@ private:
 
 class HookAutoRegisterServer {
 public:
-    HookAutoRegisterServer(HookRegistry::RegisterCallback cb) {
-        HookRegistry::instance().addServer(cb);
+    HookAutoRegisterServer(SupervisorHookRegistry::RegisterCallback cb) {
+        SupervisorHookRegistry::instance().addServer(cb);
     }
 };
 
 class HookAutoRegisterClient {
 public:
-    HookAutoRegisterClient(HookRegistry::RegisterCallback cb) {
-        HookRegistry::instance().addClient(cb);
+    HookAutoRegisterClient(SupervisorHookRegistry::RegisterCallback cb) {
+        SupervisorHookRegistry::instance().addClient(cb);
     }
 };
 
@@ -71,10 +71,10 @@ class SupervisorHookRegister
 {
 public:
     static void registerClient(){
-        HookRegistry::instance().registerClient();
+        SupervisorHookRegistry::instance().registerClient();
     };
 
     static void registerServer(){
-        HookRegistry::instance().registerServer();
+        SupervisorHookRegistry::instance().registerServer();
     };
 };

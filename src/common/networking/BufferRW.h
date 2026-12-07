@@ -58,6 +58,7 @@ public:
     size_t size() const { return offset_; }
 };
 
+
 class BufferReader {
     const uint8_t* data_;
     size_t size_;
@@ -85,4 +86,55 @@ public:
 
     size_t remaining() const { return size_ - offset_; }
     size_t offset() const { return offset_; }
+};
+
+struct DeserializeCursor
+{
+    std::span<const u8> data;
+    size_t offset = 0;
+
+    DeserializeCursor() = default;
+
+    // Takes any range/container convertible to std::span<const u8> and an optional offset
+    explicit DeserializeCursor(std::span<const u8> buffer, size_t startOffset = 0) noexcept
+        : data(buffer), offset(startOffset)
+    {}
+
+    // Optional: construct directly from a raw pointer + byte count + offset
+    DeserializeCursor(const u8* ptr, size_t size, size_t startOffset = 0) noexcept
+        : data(ptr, size), offset(startOffset)
+    {}
+
+    size_t remaining() const noexcept
+    {
+        return offset <= data.size() ? (data.size() - offset) : 0;
+    }
+
+    void reset()
+    {
+        offset = 0;
+    }
+};
+
+class CursorReader {
+    DeserializeCursor& buffer;
+public:
+    CursorReader(DeserializeCursor& buffer) : buffer(buffer) {}
+
+    // Reads a primitive or POD type safely with bounds checking
+    template <typename T>
+    bool read(T& val) {
+        if (buffer.offset + sizeof(T) > buffer.data.size()) return false;
+        std::memcpy(&val, buffer.data.data() + buffer.offset, sizeof(T));
+        buffer.offset += sizeof(T);
+        return true;
+    }
+
+    // Reads raw bytes into a destination buffer
+    bool readBytes(void* dest, size_t size) {
+        if (buffer.offset + size > buffer.data.size()) return false;
+        std::memcpy(dest, buffer.data.data() + buffer.offset, size);
+        buffer.offset += size;
+        return true;
+    }
 };

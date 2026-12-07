@@ -35,26 +35,48 @@ void x11LinuxWindow::ReceiveMessages(SysHandle handle)
     processX11Events(handle->x11.display);
 }
 
-long x11LinuxWindow::getScreenWidth(ConstSysHandle handle)
+long x11LinuxWindow::getScreenWidth(SysHandle handle)
 {
-    if (handle == nullptr) return 0;
-    if (handle->x11.display) {
+    if (handle == nullptr)
+    {
+        auto display = XOpenDisplay(nullptr);
+        int screen = DefaultScreen(display);
+        auto width = DisplayWidth(display, screen);
+        XCloseDisplay(display);
+        return width;
+    } else
+    {
+        if (!handle->x11.display)
+        {
+            handle->x11.display = XOpenDisplay(nullptr);
+        }
+
+
         int screen = DefaultScreen(handle->x11.display);
         return DisplayWidth(handle->x11.display, screen);
-    } else {
-        return 0;
     }
 }
 
-long x11LinuxWindow::getScreenHeight(ConstSysHandle handle)
+long x11LinuxWindow::getScreenHeight(SysHandle handle)
 {
-    if (handle == nullptr) return 0;
-    if (handle->x11.display) {
+    if (handle == nullptr)
+    {
+        auto display = XOpenDisplay(nullptr);
+        int screen = DefaultScreen(display);
+        auto width = DisplayHeight(display, screen);
+        XCloseDisplay(display);
+        return width;
+    } else
+    {
+        if (!handle->x11.display)
+        {
+            handle->x11.display = XOpenDisplay(nullptr);
+        }
+
         int screen = DefaultScreen(handle->x11.display);
         return DisplayHeight(handle->x11.display, screen);
-    } else {
-        return 0;
     }
+
 }
 
 WindowRect x11LinuxWindow::getWindowRect(ConstSysHandle handle)
@@ -62,12 +84,21 @@ WindowRect x11LinuxWindow::getWindowRect(ConstSysHandle handle)
     if (handle == nullptr) return {0, 0,0,0};
 
     if (auto* windowObj = static_cast<bnWindow*>(handle->object)) {
-        uint32_t width  = windowObj->getWindowWidth();
-        uint32_t height = windowObj->getWindowHeight();
-        XWindowAttributes gwa;
-        XGetWindowAttributes(handle->x11.display, handle->x11.window, &gwa);
-        ::Window childWindow;
-        int screenX = 0, screenY = 0;
+        const long width  = static_cast<long>(windowObj->getWindowWidth());
+        const long height = static_cast<long>(windowObj->getWindowHeight());
+
+        if (!handle->x11.display || handle->x11.window == 0) {
+            return {0, 0, 0, 0};
+        }
+
+        XWindowAttributes gwa{};
+        if (!XGetWindowAttributes(handle->x11.display, handle->x11.window, &gwa)) {
+            return {0, 0, 0, 0};
+        }
+
+        ::Window childWindow = 0;
+        int screenX = 0;
+        int screenY = 0;
 
         XTranslateCoordinates(
             handle->x11.display,
@@ -78,7 +109,15 @@ WindowRect x11LinuxWindow::getWindowRect(ConstSysHandle handle)
             &childWindow
         );
 
-        return { .left = screenX, .top = screenY, .right = width, .bottom = height };
+        const long left = static_cast<long>(screenX);
+        const long top  = static_cast<long>(screenY);
+
+        return {
+            .left   = left,
+            .top    = top,
+            .right  = left + width,
+            .bottom = top + height
+        };
     }
 
 
@@ -142,6 +181,110 @@ WindowPoint x11LinuxWindow::getCursorPositionFromScreenSpace(ConstSysHandle hand
 
     return pt;
 }
+
+void x11LinuxWindow::setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position)
+{
+    if (!handle->x11.display || !handle->x11.window) return;
+
+    XWarpPointer(
+        handle->x11.display,
+        0,
+        handle->x11.window,
+        0, 0, 0, 0,
+        static_cast<int>(position.x),
+        static_cast<int>(position.y)
+    );
+    XFlush(handle->x11.display);
+}
+
+void x11LinuxWindow::setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position)
+{
+    if (!handle->x11.display || !handle->x11.window) return;
+
+    Window root = DefaultRootWindow(handle->x11.display);
+    XWarpPointer(
+        handle->x11.display,
+        0,
+        root,
+        0, 0, 0, 0,
+        static_cast<int>(position.x),
+        static_cast<int>(position.y)
+    );
+    XFlush(handle->x11.display);
+}
+
+bool x11LinuxWindow::confineCursor(SysHandle win, const WindowRect& bounds, ConfinedCursor& cCursor, WindowCursor cursor)
+{
+    if (!win || !win->x11.display || win->x11.window == 0 || bounds.IsEmpty()) {
+        return false;
+    }
+
+    Display* dpy = win->x11.display;
+    ::Window root = DefaultRootWindow(dpy);
+    const int x = static_cast<int>(bounds.left);
+    const int y = static_cast<int>(bounds.top);
+    const unsigned int w = static_cast<unsigned int>(bounds.GetWidth());
+    const unsigned int h = static_cast<unsigned int>(bounds.GetHeight());
+
+    XSetWindowAttributes attrs{};
+    attrs.override_redirect = True;
+
+    cCursor.nativeHandle.x11.window = XCreateWindow(
+        dpy,
+        root,
+        x, y, w, h,
+        0,
+        CopyFromParent,
+        InputOnly,
+        CopyFromParent,
+        CWOverrideRedirect,
+        &attrs
+    );
+
+    if (cCursor.nativeHandle.x11.window == 0) {
+        return false;
+    }
+    XMapWindow(dpy, cCursor.nativeHandle.x11.window);
+
+    const unsigned int eventMask =
+        PointerMotionMask | ButtonPressMask | ButtonReleaseMask | EnterWindowMask | LeaveWindowMask;
+
+    const int grabStatus = XGrabPointer(
+        dpy,
+        win->x11.window,
+        True,               // owner_events
+        eventMask,
+        GrabModeAsync,      // pointer_mode
+        GrabModeAsync,      // keyboard_mode
+        cCursor.nativeHandle.x11.window,         // confine_to
+        cursor.nativeHandle.x11.x11Cursor  != 0 ? cursor.nativeHandle.x11.x11Cursor : 0,
+        CurrentTime
+    );
+
+    if (grabStatus != GrabSuccess) {
+        XDestroyWindow(dpy, cCursor.nativeHandle.x11.window);
+        XFlush(dpy);
+        return false;
+    }
+
+    XFlush(dpy);
+    return true;
+}
+
+void x11LinuxWindow::unconfineCursor(SysHandle handle, ConfinedCursor& cCursor)
+{
+    if (!handle->x11.display) {
+        return;
+    }
+
+    XUngrabPointer(handle->x11.display, CurrentTime);
+    if (cCursor.nativeHandle.x11.window != 0) {
+        XDestroyWindow(handle->x11.display, cCursor.nativeHandle.x11.window);
+        cCursor.nativeHandle.x11.window = 0;
+    }
+    XFlush(handle->x11.display);
+}
+
 
 u8 x11LinuxWindow::getDPIOfWindow(ConstSysHandle handle)
 {
@@ -289,6 +432,17 @@ void x11LinuxWindow::processX11Events(Display* display)
                     winEvent.type = WindowEventType::MouseMove;
                 }
 
+                winEvent.x = mouseX;
+                winEvent.y = mouseY;
+                window->windowCallback(&winEvent);
+                break;
+            }
+
+            case LeaveNotify: {
+                int mouseX = event.xcrossing.x;
+                int mouseY = event.xcrossing.y;
+
+                winEvent.type = WindowEventType::MouseLeave;
                 winEvent.x = mouseX;
                 winEvent.y = mouseY;
                 window->windowCallback(&winEvent);
@@ -498,6 +652,10 @@ WindowCursor x11LinuxWindow::createCursor(SysHandle handle, SystemCursorShape sh
 
 void x11LinuxWindow::maximizeWindow(ConstSysHandle handle)
 {
+    // if (handle->x11.display && handle->x11.window) {
+    //     XMapWindow(handle->x11.display, handle->x11.window);
+    //     XFlush(handle->x11.display);
+    // }
     Display* display = handle->x11.display;
     ::Window window  = handle->x11.window;
 
@@ -520,6 +678,7 @@ void x11LinuxWindow::maximizeWindow(ConstSysHandle handle)
     XFlush(display);
 }
 
+
 void x11LinuxWindow::minimizeWindow(ConstSysHandle handle)
 {
     Display* display = handle->x11.display;
@@ -531,10 +690,47 @@ void x11LinuxWindow::minimizeWindow(ConstSysHandle handle)
 
 void x11LinuxWindow::showWindow(ConstSysHandle handle)
 {
-    if (handle->x11.display && handle->x11.window) {
-        XMapWindow(handle->x11.display, handle->x11.window);
-        XFlush(handle->x11.display);
+    if (!handle || !handle->x11.display || !handle->x11.window) {
+        return;
     }
+
+    Display* display = handle->x11.display;
+    Window window = handle->x11.window;
+    Window root = DefaultRootWindow(display);
+
+    Atom netWmState = XInternAtom(display, "_NET_WM_STATE", False);
+    Atom maxHorz = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+    Atom maxVert = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+
+    if (netWmState != 0 && maxHorz != 0 && maxVert != 0) {
+        constexpr long _NET_WM_STATE_REMOVE = 0;
+
+        XEvent ev{};
+        ev.xclient.type = ClientMessage;
+        ev.xclient.serial = 0;
+        ev.xclient.send_event = True;
+        ev.xclient.display = display;
+        ev.xclient.window = window;
+        ev.xclient.message_type = netWmState;
+        ev.xclient.format = 32;
+        ev.xclient.data.l[0] = _NET_WM_STATE_REMOVE;
+        ev.xclient.data.l[1] = static_cast<long>(maxHorz);
+        ev.xclient.data.l[2] = static_cast<long>(maxVert);
+        ev.xclient.data.l[3] = 1; // Normal application source indication
+        ev.xclient.data.l[4] = 0;
+
+        XSendEvent(
+            display,
+            root,
+            False,
+            SubstructureRedirectMask | SubstructureNotifyMask,
+            &ev
+        );
+    }
+
+    XMapWindow(display, window);
+    XMoveWindow(display, window, 0, 0);
+    XFlush(display);
 }
 
 void x11LinuxWindow::hideWindow(ConstSysHandle handle)
@@ -657,6 +853,21 @@ void x11LinuxWindow::setLPMMI(ConstSysHandle handle, const WindowMinMaxInfo& inf
 void x11LinuxWindow::resizeWindow(ConstSysHandle handle, long width, long height)
 {
     XResizeWindow(handle->x11.display, handle->x11.window, width, height);
+    XFlush(handle->x11.display);
+}
+
+void x11LinuxWindow::moveWindow(SysHandle handle, const WindowRect& rect)
+{
+    if (!handle || !handle->x11.display || handle->x11.window == 0) {
+        return;
+    }
+    XMoveWindow(
+        handle->x11.display,
+        handle->x11.window,
+        static_cast<int>(rect.left),
+        static_cast<int>(rect.top)
+    );
+
     XFlush(handle->x11.display);
 }
 #endif

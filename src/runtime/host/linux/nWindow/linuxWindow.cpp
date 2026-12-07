@@ -75,6 +75,65 @@ WindowPoint linuxWindow::getCursorPositionFromScreenSpace(ConstSysHandle handle)
     return {0,0};
 }
 
+void linuxWindow::setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position)
+{
+    if (handle == nullptr) return;
+    if (handle->type == DisplayServerType::Wayland)
+    {
+
+    }
+
+    if (handle->type == DisplayServerType::X11)
+    {
+        x11LinuxWindow::setCursorPositionFromWindowSpace(handle, position);
+    }
+}
+
+void linuxWindow::setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position)
+{
+    if (handle == nullptr) return;
+    if (handle->type == DisplayServerType::Wayland)
+    {
+
+    }
+
+    if (handle->type == DisplayServerType::X11)
+    {
+        return x11LinuxWindow::setCursorPositionFromScreenSpace(handle, position);
+    }
+}
+
+bool linuxWindow::confineCursor(SysHandle handle, const WindowRect& bounds, ConfinedCursor& cCursor,
+    const WindowCursor& cursor)
+{
+    if (handle == nullptr) return false;
+    if (handle->type == DisplayServerType::Wayland)
+    {
+
+    }
+
+    if (handle->type == DisplayServerType::X11)
+    {
+        return x11LinuxWindow::confineCursor(handle, bounds, cCursor, cursor);
+    }
+
+    return false;
+}
+
+void linuxWindow::unconfineCursor(SysHandle handle, ConfinedCursor& cCursor)
+{
+    if (handle == nullptr) return;
+    if (handle->type == DisplayServerType::Wayland)
+    {
+
+    }
+
+    if (handle->type == DisplayServerType::X11)
+    {
+        return x11LinuxWindow::unconfineCursor(handle, cCursor);
+    }
+}
+
 u8 linuxWindow::getDPIOfWindow(ConstSysHandle handle)
 {
     if (handle == nullptr) return 0;
@@ -90,35 +149,45 @@ u8 linuxWindow::getDPIOfWindow(ConstSysHandle handle)
     return 0;
 }
 
-long linuxWindow::getScreenWidth(ConstSysHandle handle)
+long linuxWindow::getScreenWidth(SysHandle handle)
 {
-    if (handle == nullptr) return 0;
-    if (handle->type == DisplayServerType::Wayland)
-    {
-        return waylandLinuxWindow::getScreenWidth(handle);
-    }
-    if (handle->type == DisplayServerType::X11)
+    if (handle == nullptr)
     {
         return x11LinuxWindow::getScreenWidth(handle);
-    }
+    } else
+    {
+        if (handle->type == DisplayServerType::Wayland)
+        {
+            return waylandLinuxWindow::getScreenWidth(handle);
+        }
+        if (handle->type == DisplayServerType::X11)
+        {
+            return x11LinuxWindow::getScreenWidth(handle);
+        }
 
-    return 0;
+        return 0;
+    }
 }
 
-long linuxWindow::getScreenHeight(ConstSysHandle handle)
+long linuxWindow::getScreenHeight(SysHandle handle)
 {
-    if (handle == nullptr) return 0;
-    if (handle->type == DisplayServerType::Wayland)
-    {
-        return waylandLinuxWindow::getScreenHeight(handle);
-    }
-
-    if (handle->type == DisplayServerType::X11)
+    if (handle == nullptr)
     {
         return x11LinuxWindow::getScreenHeight(handle);
-    }
+    } else
+    {
+        if (handle->type == DisplayServerType::Wayland)
+        {
+            return waylandLinuxWindow::getScreenHeight(handle);
+        }
 
-    return 0;
+        if (handle->type == DisplayServerType::X11)
+        {
+            return x11LinuxWindow::getScreenHeight(handle);
+        }
+
+        return 0;
+    }
 }
 
 void linuxWindow::setTitle(ConstSysHandle handle, const wchar_t* c_str)
@@ -274,6 +343,20 @@ void linuxWindow::resizeWindow(ConstSysHandle handle, long width, long height)
     if (handle->type == DisplayServerType::X11)
     {
         return x11LinuxWindow::resizeWindow(handle, width, height);
+    }
+}
+
+void linuxWindow::moveWindow(SysHandle handle, const WindowRect& rect)
+{
+    if (handle == nullptr) return;
+    if (handle->type == DisplayServerType::Wayland)
+    {
+
+    }
+
+    if (handle->type == DisplayServerType::X11)
+    {
+        x11LinuxWindow::moveWindow(handle, rect);
     }
 }
 

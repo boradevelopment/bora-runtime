@@ -21,11 +21,15 @@ public:
     static WindowRect getWindowRect(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromWindowSpace(ConstSysHandle handle);
     static WindowPoint getCursorPositionFromScreenSpace(ConstSysHandle handle);
+    static void setCursorPositionFromWindowSpace(ConstSysHandle handle, WindowPoint position);
+    static void setCursorPositionFromScreenSpace(ConstSysHandle handle, WindowPoint position);
     static u8 getDPIOfWindow(ConstSysHandle handle);
     static long getScreenWidth(SysHandle handle);
     static long getScreenHeight(SysHandle handle);
     static void setCursor(SysHandle handle, const WindowCursor& cursor);
     static WindowCursor createCursor(SysHandle handle, SystemCursorShape shape);
+    static bool confineCursor(SysHandle handle, const WindowRect& bounds, ConfinedCursor& cCursor, const WindowCursor& cursor = {});
+    static void unconfineCursor(SysHandle handle, ConfinedCursor& cCursor);
 
     static bool isMaximized(ConstSysHandle handle);
     static bool isIconic(SysHandle handle);
@@ -39,6 +43,7 @@ public:
     static void setTitle(ConstSysHandle handle, const wchar_t* c_str);
     static void SetMoveResize(SysHandle handle, WindowEvent* event);
     static void resizeWindow(ConstSysHandle handle, long width, long height);
+    static void moveWindow(SysHandle handle, const WindowRect& rect);
 };
 
 

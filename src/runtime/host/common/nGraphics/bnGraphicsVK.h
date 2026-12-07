@@ -596,6 +596,7 @@ public:
     {
         return true;
     }
+    Extent2D GetSurfaceExtent() override;
     bool Init() override;
     ICommandList* GetCommandList() override;
     void DestroyPending();
